@@ -3,10 +3,12 @@ import { extname, relative, resolve, sep } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 const violations = [];
-// Generated output, not source: the same reason "dist" and "target" are here.
+// Generated output, not source: the same reason "dist" and "target" are here,
+// and "build", Gradle's output in the Android project, which a map generator
+// test build fills with the licence texts of the Java runtime it packs.
 // ".claude" holds local worktrees, other checkouts of other branches.
 const ignoredDirectories = new Set([
-  ".agents", ".claude", ".git", "context", "dist", "graphify-out", "natives", "node_modules", "target",
+  ".agents", ".claude", ".git", "build", "context", "dist", "graphify-out", "natives", "node_modules", "target",
 ]);
 
 async function sourceFiles(directory, extensions) {
