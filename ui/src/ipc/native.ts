@@ -296,6 +296,15 @@ export const native = {
   },
 
   /**
+   * Android only: play the map the check kept in the game app, as an offline
+   * game, handed over first where the game app takes maps. Settles once the
+   * game app has the start; how it ends comes to `mapCheck`.
+   */
+  mapCheckPlay(): Promise<void> {
+    return invoke("map_check_play");
+  },
+
+  /**
    * Android only: zip what the map generator's check found and hand the zip
    * to the share sheet under `title`.
    */

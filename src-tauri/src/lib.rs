@@ -233,6 +233,8 @@ pub fn run() {
                 #[cfg(target_os = "android")]
                 android::map_check_stop,
                 #[cfg(target_os = "android")]
+                android::map_check_play,
+                #[cfg(target_os = "android")]
                 android::share_map_check,
                 #[cfg(target_os = "android")]
                 android::report_context,

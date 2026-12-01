@@ -23,8 +23,8 @@ export function MapCheckRow() {
     void native.mapCheck().then(setCheck).catch((reason) => setProblem(String(reason)));
   }, []);
   useEffect(refresh, [refresh]);
-  // It says nothing of itself: while it runs, the page asks.
-  const running = check?.running ?? false;
+  // It says nothing of itself: while it runs, or its map plays, the page asks.
+  const running = (check?.running || check?.playing) ?? false;
   useEffect(() => {
     if (!running) return;
     const timer = window.setInterval(refresh, POLL_MS);
@@ -38,6 +38,13 @@ export function MapCheckRow() {
   };
   const stop = () => {
     void native.mapCheckStop().then(refresh).catch((reason) => setProblem(String(reason)));
+  };
+  const play = () => {
+    setProblem(null);
+    void native.mapCheckPlay().then(refresh).catch((reason) => {
+      setProblem(String(reason));
+      refresh();
+    });
   };
   const share = () => {
     setProblem(null);
@@ -59,6 +66,9 @@ export function MapCheckRow() {
           {!check.running && check.checked > 0 && (
             <Button onClick={share} disabled={sharing}>{t("settings.diagnostics.mapCheck.share")}</Button>
           )}
+          {!check.running && check.kept && (
+            <Button onClick={play} disabled={check.playing}>{t("settings.diagnostics.mapCheck.play")}</Button>
+          )}
         </div>
       </SettingRow>
       {(check.running || check.checked > 0) && (
@@ -79,6 +89,7 @@ export function MapCheckRow() {
           )}
         </p>
       )}
+      {check.play && <p className="settings-map-check" role="status">{check.play}</p>}
       {shown && (
         <StatusNotice tone="error" className="settings-inline-notice">
           {t("settings.diagnostics.mapCheck.failed", { reason: shown })}

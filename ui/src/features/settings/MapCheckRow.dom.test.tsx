@@ -8,14 +8,17 @@ import type { MapCheck } from "../../ipc/native";
 import { failOnConsoleError } from "../../testing/consoleGuard";
 import { MapCheckRow } from "./MapCheckRow";
 
-const { mapCheck, mapCheckStart, mapCheckStop, shareMapCheck } = vi.hoisted(() => ({
+const { mapCheck, mapCheckStart, mapCheckStop, mapCheckPlay, shareMapCheck } = vi.hoisted(() => ({
   mapCheck: vi.fn(),
   mapCheckStart: vi.fn(),
   mapCheckStop: vi.fn(),
+  mapCheckPlay: vi.fn(),
   shareMapCheck: vi.fn(),
 }));
 vi.mock("../../ipc/client");
-vi.mock("../../ipc/native", () => ({ native: { mapCheck, mapCheckStart, mapCheckStop, shareMapCheck } }));
+vi.mock("../../ipc/native", () => ({
+  native: { mapCheck, mapCheckStart, mapCheckStop, mapCheckPlay, shareMapCheck },
+}));
 
 failOnConsoleError();
 afterEach(() => vi.resetAllMocks());
@@ -32,6 +35,9 @@ const check = (state: Partial<MapCheck>): MapCheck => ({
   failed: 0,
   current: null,
   problem: null,
+  kept: null,
+  playing: false,
+  play: null,
   ...state,
 });
 
@@ -72,6 +78,26 @@ describe("the map generator's check", () => {
     render(<MapCheckRow />);
     await user.click(await screen.findByRole("button", { name: en["settings.diagnostics.mapCheck.share"] }));
     expect(shareMapCheck).toHaveBeenCalledWith(en["settings.diagnostics.mapCheck.shareTitle"]);
+  });
+
+  it("plays the map it kept in the game app, and says how that went", async () => {
+    mapCheck.mockResolvedValue(check({ checked: 51, same: 51, kept: MAP }));
+    mapCheckPlay.mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    const { unmount } = render(<MapCheckRow />);
+    await user.click(await screen.findByRole("button", { name: en["settings.diagnostics.mapCheck.play"] }));
+    expect(mapCheckPlay).toHaveBeenCalledTimes(1);
+    unmount();
+    mapCheck.mockResolvedValue(check({ checked: 51, same: 51, kept: MAP, play: `${MAP}: the game ended (Quit)` }));
+    render(<MapCheckRow />);
+    expect(await screen.findByText(`${MAP}: the game ended (Quit)`)).toBeTruthy();
+  });
+
+  it("offers no play before it kept a map", async () => {
+    mapCheck.mockResolvedValue(check({ checked: 3, memory: 3 }));
+    render(<MapCheckRow />);
+    await screen.findByRole("button", { name: en["settings.diagnostics.mapCheck.share"] });
+    expect(screen.queryByRole("button", { name: en["settings.diagnostics.mapCheck.play"] })).toBeNull();
   });
 
   it("says why it could not go on", async () => {

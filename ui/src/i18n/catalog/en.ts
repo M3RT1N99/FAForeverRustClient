@@ -2115,6 +2115,7 @@ export const en = {
   "settings.diagnostics.mapCheck.progress": "{checked} of {total} maps: {same} the same, {differ} differ, {memory} too little memory, {failed} failed",
   "settings.diagnostics.mapCheck.current": "Now: {map}",
   "settings.diagnostics.mapCheck.failed": "The check could not go on: {reason}",
+  "settings.diagnostics.mapCheck.play": "Play the first map in the game app",
   "settings.diagnostics.report": "Report a problem",
   "settings.diagnostics.reportHint": "Opens a new issue on GitHub with this client's version and your device filled in. Export the logs first and attach the zips there, the client's and the game app's. Logins, addresses and other players' names are taken out of them.",
   "settings.diagnostics.reportOpen": "Open the report form",

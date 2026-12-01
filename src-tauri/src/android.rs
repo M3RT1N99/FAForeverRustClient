@@ -403,6 +403,20 @@ pub(crate) fn map_check_start(app: tauri::AppHandle) -> Result<(), String> {
     }
 }
 
+/// Play the map the map generator's check kept in the game app, as an offline
+/// game on it, handed over first where the game app takes maps.
+#[tauri::command]
+pub(crate) async fn map_check_play() -> Result<(), String> {
+    #[cfg(map_check_build)]
+    {
+        map_check::play().await
+    }
+    #[cfg(not(map_check_build))]
+    {
+        Err("this build has no check of the map generator".to_string())
+    }
+}
+
 /// Stop the map generator's check after the map it makes now.
 #[tauri::command]
 pub(crate) fn map_check_stop() {

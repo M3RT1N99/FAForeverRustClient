@@ -5591,6 +5591,12 @@ export type MapCheck = {
 	current: string | null,
 	/**  Why the check could not run, when it could not. */
 	problem: string | null,
+	/**  The first map that came out the same, which the check keeps to play. */
+	kept: string | null,
+	/**  The kept map's game in the game app runs. */
+	playing: boolean,
+	/**  How its last start in the game app went. */
+	play: string | null,
 };
 
 /**  A map being added to or edited in a tournament's own map database. */

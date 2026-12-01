@@ -102,6 +102,12 @@ pub struct MapCheck {
     pub current: Option<String>,
     /// Why the check could not run, when it could not.
     pub problem: Option<String>,
+    /// The first map that came out the same, which the check keeps to play.
+    pub kept: Option<String>,
+    /// The kept map's game in the game app runs.
+    pub playing: bool,
+    /// How its last start in the game app went.
+    pub play: Option<String>,
 }
 
 /// The FAF game app on Android (`io.github.m3rt1n99.fafre`), the game this

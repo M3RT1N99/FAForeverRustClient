@@ -3,7 +3,8 @@
 //! with the client's own generator and the Java runtime the build packs, into the app's
 //! cache, and each map compared by `faf_app::infra::map_check` with the files the
 //! desktop made. It runs when the player starts it in Settings, and what it found leaves
-//! the device only in an export the player shares.
+//! the device only in an export the player shares. The first map that came out the same
+//! is kept, for the game app to play: handed over as a replay's generated map would be.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -11,6 +12,7 @@ use std::time::Instant;
 
 use faf_app::infra::map_check::{self, CorpusMap, MapResult, Tally, Verdict};
 use faf_app::infra::map_generator::{MapGeneratorConfig, NeroxisMapGenerator};
+use faf_app::ports::game_app::{contract_map_name, GameAppStart};
 use faf_app::ports::MapGeneratorPort;
 use faf_ipc::shell::MapCheck;
 
@@ -27,6 +29,12 @@ struct Check {
     problem: Option<String>,
     /// The run's generator, for a stop to cancel the map it makes.
     generator: Option<Arc<NeroxisMapGenerator>>,
+    /// The first map that came out the same, and its folder, kept to play.
+    kept: Option<(String, PathBuf)>,
+    /// The kept map's game in the game app runs.
+    playing: bool,
+    /// How its last start in the game app went.
+    play: Option<String>,
 }
 
 static CHECK: Mutex<Option<Check>> = Mutex::new(None);
@@ -51,8 +59,62 @@ pub(crate) fn status() -> MapCheck {
             failed: tally.failed,
             current: check.current.clone(),
             problem: check.problem.clone(),
+            kept: check.kept.as_ref().map(|(name, _)| name.clone()),
+            playing: check.playing,
+            play: check.play.clone(),
         }
     })
+}
+
+/// Play the kept map in the game app, as an offline game on it: the game app
+/// gets the map first, where it takes maps from the client and lacks it.
+/// Resolves once the game app has the start, and its end comes to the status.
+pub(crate) async fn play() -> Result<(), String> {
+    let Some((name, folder)) = with(|check| {
+        (!check.running && !check.playing)
+            .then(|| check.kept.clone())
+            .flatten()
+    }) else {
+        return Err("the check has kept no map to play, or it runs".to_string());
+    };
+    let game_app = faf_app::infra::game_app::game_app()
+        .ok_or_else(|| "the client has no game app to start".to_string())?;
+    let start = GameAppStart {
+        map: contract_map_name(&name),
+        generated_map: Some(folder),
+        ..GameAppStart::default()
+    };
+    with(|check| {
+        check.playing = true;
+        check.play = Some(format!("{name}: handing it to the game app"));
+    });
+    tracing::info!(map = %name, "map check: playing the kept map in the game app");
+    match game_app.start(start).await {
+        Ok(run) => {
+            with(|check| check.play = Some(format!("{name}: the game app runs it")));
+            tauri::async_runtime::spawn(async move {
+                let end = match run.ended.await {
+                    Ok(Ok(exit)) => format!("{name}: the game ended ({exit:?})"),
+                    Ok(Err(reason)) => format!("{name}: the game app gave it up: {reason}"),
+                    Err(_) => format!("{name}: the client stopped waiting for the game"),
+                };
+                tracing::info!(%end, "map check: the kept map's game");
+                with(|check| {
+                    check.playing = false;
+                    check.play = Some(end);
+                });
+            });
+            Ok(())
+        }
+        Err(reason) => {
+            tracing::warn!(%reason, "map check: the game app did not start the kept map");
+            with(|check| {
+                check.playing = false;
+                check.play = Some(format!("{name}: {reason}"));
+            });
+            Err(reason)
+        }
+    }
 }
 
 /// Start the check, making its maps in `work`, unless it runs.
@@ -62,7 +124,8 @@ pub(crate) fn start(work: PathBuf) {
         Err(problem) => return with(|check| check.problem = Some(problem)),
     };
     let begun = with(|check| {
-        if check.running {
+        // A new run clears the kept map, which a game in the game app may play.
+        if check.running || check.playing {
             return false;
         }
         *check = Check {
@@ -124,8 +187,14 @@ async fn run(corpus: Vec<CorpusMap>, work: PathBuf) {
             }
             Err(verdict) => map_check::failed(&map, verdict, seconds),
         };
-        // The hashes are kept, not the maps: the corpus's maps are some 700 MB.
-        let _ = tokio::fs::remove_dir_all(&folder).await;
+        // The hashes are kept, not the maps: the corpus's maps are some 700 MB. The first
+        // that came out the same stays, to play.
+        let keep = result.verdict == Verdict::Same && with(|check| check.kept.is_none());
+        if keep {
+            with(|check| check.kept = Some((map.name.clone(), folder.clone())));
+        } else {
+            let _ = tokio::fs::remove_dir_all(&folder).await;
+        }
         tracing::info!(
             map = %result.name,
             verdict = ?result.verdict,

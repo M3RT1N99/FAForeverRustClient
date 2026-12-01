@@ -1796,6 +1796,7 @@ export const de: Partial<Record<MessageKey, Message>> = {
   "settings.diagnostics.mapCheck.progress": "{checked} von {total} Karten: {same} gleich, {differ} abweichend, {memory} zu wenig Speicher, {failed} fehlgeschlagen",
   "settings.diagnostics.mapCheck.current": "Gerade: {map}",
   "settings.diagnostics.mapCheck.failed": "Die Prüfung konnte nicht weitermachen: {reason}",
+  "settings.diagnostics.mapCheck.play": "Erste Karte in der Spiel-App spielen",
   "settings.diagnostics.exportTitle": "Logs des FAForever-Clients",
   "settings.diagnostics.report": "Problem melden",
   "settings.diagnostics.reportHint": "Öffnet ein neues Issue auf GitHub, mit der Version des Clients und deinem Gerät schon eingetragen. Exportiere vorher die Logs und hänge die Zips dort an, das des Clients und das der Spiel-App. Anmeldedaten, Adressen und die Namen anderer Spieler werden daraus entfernt.",
