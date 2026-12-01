@@ -44,6 +44,9 @@ pub(super) fn start_for(
         rejoin_offer: true,
         rejoin: rejoin.clone(),
         replay: None,
+        // A lobby game's generated map is not handed over: the Android
+        // client has no lobby (#784).
+        generated_map: None,
     })
 }
 

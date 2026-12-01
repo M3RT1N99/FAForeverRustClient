@@ -14,11 +14,15 @@ import android.database.Cursor
 import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.DeadObjectException
+import android.os.ParcelFileDescriptor
 import androidx.activity.result.ActivityResult
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import androidx.core.content.pm.PackageInfoCompat
+import androidx.core.os.BundleCompat
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -27,6 +31,7 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
+import org.json.JSONArray
 import java.security.MessageDigest
 
 // The FAF game app, io.github.m3rt1n99.fafre: the game this client starts on
@@ -77,6 +82,17 @@ class PlayArgs {
 @InvokeArg
 class InstallArgs {
   var path: String = ""
+}
+
+// One file of contract 2 for the game app: its entry (`maps/<folder>.zip`),
+// where it is in this app's cache, its length and its MD5.
+@InvokeArg
+class FileArgs {
+  var version: Int = 0
+  var entry: String = ""
+  var path: String = ""
+  var size: Long = -1
+  var md5: String = ""
 }
 
 @TauriPlugin
@@ -132,16 +148,7 @@ class GameAppPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun play(invoke: Invoke) {
     val args = invoke.parseArgs(PlayArgs::class.java)
-    val intent = Intent(ACTION_PLAY).setPackage(GAME_PACKAGE)
-    args.gameVersion?.let { intent.putExtra("${EXTRA}GAME_VERSION", it) }
-    args.featuredMod?.let { intent.putExtra("${EXTRA}FEATURED_MOD", it) }
-    args.arguments?.let { intent.putExtra("${EXTRA}LAUNCHER_ARGUMENTS", it) }
-    args.map?.let { intent.putExtra("${EXTRA}MAP", it) }
-    args.mods?.let { intent.putExtra("${EXTRA}MODS", it) }
-    args.modFiles?.let { intent.putExtra("${EXTRA}MOD_FILES", it) }
-    if (args.rejoinOffer) intent.putExtra("${EXTRA}REJOIN_OFFER", true)
-    args.rejoinPeers?.let { intent.putExtra("${EXTRA}REJOIN_PEERS", it) }
-    args.rejoinSource?.let { intent.putExtra("${EXTRA}REJOIN_SOURCE", it) }
+    val intent = Intent(ACTION_PLAY).setPackage(GAME_PACKAGE).putExtras(extrasOf(args))
     // A replay goes as the intent's data, which the game app is let read.
     playToken()?.let { intent.putExtra("${EXTRA}TOKEN", it) }
     args.replayPath?.let { path ->
@@ -190,6 +197,155 @@ class GameAppPlugin(private val activity: Activity) : Plugin(activity) {
     result.data?.getStringExtra("failure")?.let { end.put("failure", it) }
     result.data?.getStringExtra("message")?.let { end.put("message", it) }
     invoke.resolve(end)
+  }
+
+  // A start's extras, as PLAY takes them: start_needs takes the same, and
+  // ignores those that are not its own (contract 2, "What a start needs").
+  private fun extrasOf(args: PlayArgs): Bundle {
+    val extras = Bundle()
+    args.gameVersion?.let { extras.putInt("${EXTRA}GAME_VERSION", it) }
+    args.featuredMod?.let { extras.putString("${EXTRA}FEATURED_MOD", it) }
+    args.arguments?.let { extras.putStringArray("${EXTRA}LAUNCHER_ARGUMENTS", it) }
+    args.map?.let { extras.putString("${EXTRA}MAP", it) }
+    args.mods?.let { extras.putStringArray("${EXTRA}MODS", it) }
+    args.modFiles?.let { extras.putStringArray("${EXTRA}MOD_FILES", it) }
+    if (args.rejoinOffer) extras.putBoolean("${EXTRA}REJOIN_OFFER", true)
+    args.rejoinPeers?.let { extras.putString("${EXTRA}REJOIN_PEERS", it) }
+    args.rejoinSource?.let { extras.putInt("${EXTRA}REJOIN_SOURCE", it) }
+    return extras
+  }
+
+  // What of a start the phone has, by the checks the start makes (contract
+  // 2's start_needs): the answer's keys as they are, or `answered` false from
+  // a game app that has no such call or does not allow this client.
+  @Command
+  fun startNeeds(invoke: Invoke) {
+    val args = invoke.parseArgs(PlayArgs::class.java)
+    Thread {
+      try {
+        val answer = activity.contentResolver
+          .call(Uri.parse("content://$STATUS_AUTHORITY"), "start_needs", null, extrasOf(args))
+        invoke.resolve(jsonOf(answer))
+      } catch (refused: SecurityException) {
+        invoke.resolve(jsonOf(null))
+      } catch (unknown: IllegalArgumentException) {
+        invoke.resolve(jsonOf(null))
+      } catch (error: Exception) {
+        invoke.reject("could not ask the game app what the start needs: ${error.message}")
+      }
+    }.start()
+  }
+
+  // Hand one file of contract 2 ("The files") to the game app: begin, write
+  // it whole into the part the game app grants ("wt"), commit. A part the
+  // commit finds CORRUPT is written once more, and an entry it finds with no
+  // begin (NO_BEGIN) begun once more. Off the main thread, as a commit reads
+  // its file whole. The answer: `skipped` when the phone has it whole, or the
+  // game app's `failure` and `message`, or `answered` false.
+  @Command
+  fun handOverFile(invoke: Invoke) {
+    val args = invoke.parseArgs(FileArgs::class.java)
+    Thread {
+      try {
+        invoke.resolve(handOver(args))
+      } catch (error: Exception) {
+        invoke.reject("could not hand ${args.entry} to the game app: ${error.message}")
+      }
+    }.start()
+  }
+
+  private fun handOver(args: FileArgs): JSObject {
+    val begin = Bundle().apply {
+      putInt("version", args.version)
+      putStringArray("entries", arrayOf(args.entry))
+      putLongArray("sizes", longArrayOf(args.size))
+      putStringArray("md5s", arrayOf(args.md5))
+    }
+    var begun = providerCall("files_begin", begin) ?: return jsonOf(null)
+    var rewritten = false
+    var begunAgain = false
+    while (true) {
+      if (begun.getString("failure") != null) return jsonOf(begun)
+      if (begun.getStringArray("skipped")?.contains(args.entry) == true) {
+        val skipped = JSObject()
+        skipped.put("answered", true)
+        skipped.put("skipped", true)
+        return skipped
+      }
+      val uri = BundleCompat.getParcelableArray(begun, "uris", Uri::class.java)?.firstOrNull() as Uri?
+        ?: return failed("ARGUMENTS", "the game app gave no part for ${args.entry}")
+      write(uri, File(args.path))
+      val commit = Bundle().apply { putString("entry", args.entry) }
+      val committed = providerCall("files_commit", commit) ?: return jsonOf(null)
+      when (committed.getString("failure")) {
+        null -> return jsonOf(committed)
+        // The part was not the file: its record and URI stay, once more from 0.
+        "CORRUPT" -> if (rewritten) return jsonOf(committed) else rewritten = true
+        // The record is gone, as after the game app's update: a new begin.
+        "NO_BEGIN" -> {
+          if (begunAgain) return jsonOf(committed)
+          begunAgain = true
+          begun = providerCall("files_begin", begin) ?: return jsonOf(null)
+        }
+        else -> return jsonOf(committed)
+      }
+    }
+  }
+
+  // The file, whole, into the part at `uri` from its start. The stream owns
+  // the descriptor and closes it.
+  private fun write(uri: Uri, file: File) {
+    val part = activity.contentResolver.openFileDescriptor(uri, "wt")
+      ?: throw IllegalStateException("the game app's part did not open")
+    ParcelFileDescriptor.AutoCloseOutputStream(part).use { out ->
+      file.inputStream().use { input -> input.copyTo(out) }
+    }
+  }
+
+  // A long call of the status provider, through a client that does not end
+  // this app with the game app's process (contract 2, "The files"): made
+  // again on a new client when that process ended under it. Null from a game
+  // app that has no such call or does not allow this client.
+  private fun providerCall(method: String, extras: Bundle): Bundle? {
+    var tries = 0
+    while (true) {
+      val client = activity.contentResolver.acquireUnstableContentProviderClient(STATUS_AUTHORITY) ?: return null
+      try {
+        return client.call(method, null, extras)
+      } catch (gone: DeadObjectException) {
+        if (++tries >= 3) throw gone
+      } catch (refused: SecurityException) {
+        return null
+      } catch (unknown: IllegalArgumentException) {
+        return null
+      } finally {
+        client.close()
+      }
+    }
+  }
+
+  // An answer's keys as JSON, for the Rust side to read: its words, flags,
+  // numbers and lists of words. `answered` is false for no answer at all.
+  @Suppress("DEPRECATION")
+  private fun jsonOf(answer: Bundle?): JSObject {
+    val json = JSObject()
+    json.put("answered", answer != null)
+    answer ?: return json
+    for (key in answer.keySet()) {
+      when (val value = answer.get(key)) {
+        is String, is Boolean, is Int, is Long -> json.put(key, value)
+        is Array<*> -> if (value.isArrayOf<String>()) json.put(key, JSONArray(value.toList()))
+      }
+    }
+    return json
+  }
+
+  private fun failed(failure: String, message: String): JSObject {
+    val answer = JSObject()
+    answer.put("answered", true)
+    answer.put("failure", failure)
+    answer.put("message", message)
+    return answer
   }
 
   // The game app's token for one start within 60 s, or null where it gives

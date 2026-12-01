@@ -41,6 +41,7 @@ function status(patch: { silentUpdate?: boolean; gameRunning?: boolean } = {}): 
       jobStep: null,
       gameRunning: patch.gameRunning ?? false,
       engineCommit: "c4050b171",
+      files: [],
     },
     lastGame: null,
     silentUpdate: patch.silentUpdate ?? false,

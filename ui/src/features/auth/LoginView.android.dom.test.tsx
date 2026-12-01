@@ -46,6 +46,7 @@ const READY: GameAppStatus = {
     jobStep: null,
     gameRunning: false,
     engineCommit: "c4050b171",
+    files: [],
   },
   lastGame: null,
   silentUpdate: false,

@@ -46,6 +46,7 @@ struct RawGameData {
     job_step: Option<String>,
     game_running: i64,
     engine_commit: Option<String>,
+    files: Option<String>,
 }
 
 /// The provider's `last_game` columns.
@@ -116,6 +117,13 @@ pub(crate) fn status_from(raw: serde_json::Value) -> Result<GameAppStatus, Strin
             job_step: text(data.job_step).filter(|_| data.job_running != 0),
             game_running: data.game_running != 0,
             engine_commit: text(data.engine_commit).unwrap_or_default(),
+            files: data
+                .files
+                .unwrap_or_default()
+                .split(',')
+                .map(|kind| kind.trim().to_ascii_lowercase())
+                .filter(|kind| !kind.is_empty())
+                .collect(),
         }),
         last_game: raw.last_game.filter(|_| open).and_then(|last| {
             Some(GameAppLastGame {
@@ -129,6 +137,79 @@ pub(crate) fn status_from(raw: serde_json::Value) -> Result<GameAppStatus, Strin
         }),
         silent_update: raw.installed && raw.silent_update,
     })
+}
+
+/// Whether the game app takes files of `kind` (`maps`, `mods` or `game`) from
+/// the client: contract 2's `files` names it.
+pub(crate) fn takes_files(status: &GameAppStatus, kind: &str) -> bool {
+    status
+        .game_data
+        .as_ref()
+        .is_some_and(|data| data.files.iter().any(|named| named == kind))
+}
+
+/// What `GameAppPlugin.startNeeds` answered, of what the client brings.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawNeeds {
+    answered: bool,
+    failure: Option<String>,
+    message: Option<String>,
+    map_ready: bool,
+}
+
+/// Whether the game app has the start's map, as its `start_needs` answered,
+/// or why it could not say.
+pub(crate) fn map_ready_from(raw: serde_json::Value) -> Result<bool, String> {
+    let needs: RawNeeds = serde_json::from_value(raw)
+        .map_err(|error| format!("the game app's answer could not be read: {error}"))?;
+    if !needs.answered {
+        return Err("FAF's game app did not say what the start needs".to_owned());
+    }
+    match text(needs.failure) {
+        Some(failure) => Err(failure_reason(
+            &failure,
+            &text(needs.message).unwrap_or_default(),
+        )),
+        None => Ok(needs.map_ready),
+    }
+}
+
+/// What `GameAppPlugin.handOverFile` takes: one file of contract 2.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FileArgs {
+    pub(crate) version: i32,
+    pub(crate) entry: String,
+    pub(crate) path: String,
+    pub(crate) size: i64,
+    pub(crate) md5: String,
+}
+
+/// What `GameAppPlugin.handOverFile` answered.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawHanded {
+    answered: bool,
+    failure: Option<String>,
+    message: Option<String>,
+}
+
+/// Whether the game app took a file it was handed, or why not: its own words
+/// and code (`NO_ROOM`, `CORRUPT`, `NO_MAP`, ...).
+pub(crate) fn handed_from(raw: serde_json::Value) -> Result<(), String> {
+    let handed: RawHanded = serde_json::from_value(raw)
+        .map_err(|error| format!("the game app's answer could not be read: {error}"))?;
+    if !handed.answered {
+        return Err("FAF's game app did not take the file".to_owned());
+    }
+    match text(handed.failure) {
+        Some(failure) => Err(failure_reason(
+            &failure,
+            &text(handed.message).unwrap_or_default(),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Why a start cannot be handed to the game app as it is now: it is missing,
@@ -352,6 +433,7 @@ mod tests {
                 source: 1,
             }),
             replay: None,
+            generated_map: None,
         };
         assert_eq!(
             serde_json::to_value(play_start(start, None)).unwrap(),
@@ -385,6 +467,62 @@ mod tests {
             json!(null),
             "no empty list: the extra is left out"
         );
+    }
+
+    #[test]
+    fn the_files_a_game_app_takes_are_its_files_column_s_kinds() {
+        let status = |files: serde_json::Value| {
+            status_from(json!({
+                "installed": true, "contract": "open",
+                "gameData": { "scfa_archives": 1, "files": files },
+            }))
+            .unwrap()
+        };
+        let maps = status(json!(" maps, Mods ,"));
+        assert_eq!(maps.game_data.as_ref().unwrap().files, ["maps", "mods"]);
+        assert!(takes_files(&maps, "maps") && takes_files(&maps, "mods"));
+        assert!(!takes_files(&maps, "game"));
+        // Before contract 2, or none of them: the column is missing or empty.
+        for none in [json!(null), json!("")] {
+            assert!(!takes_files(&status(none), "maps"));
+        }
+    }
+
+    #[test]
+    fn what_a_start_needs_and_a_hand_over_answer_are_read() {
+        assert_eq!(
+            map_ready_from(json!({ "answered": true, "map_ready": true })),
+            Ok(true)
+        );
+        assert_eq!(
+            map_ready_from(json!({ "answered": true, "map_ready": false, "map_generated": true })),
+            Ok(false)
+        );
+        assert!(
+            map_ready_from(json!({ "answered": false })).is_err(),
+            "a game app without the call"
+        );
+        assert_eq!(
+            map_ready_from(
+                json!({ "answered": true, "failure": "ARGUMENTS", "message": "MAP is too long" })
+            ),
+            Err("FAF's game app did not start it: MAP is too long (ARGUMENTS)".to_owned())
+        );
+        assert_eq!(
+            handed_from(json!({ "answered": true, "already_ready": false })),
+            Ok(())
+        );
+        assert_eq!(
+            handed_from(json!({ "answered": true, "skipped": true })),
+            Ok(())
+        );
+        assert_eq!(
+            handed_from(
+                json!({ "answered": true, "failure": "NO_ROOM", "message": "free 300 MB" })
+            ),
+            Err("FAF's game app did not start it: free 300 MB (NO_ROOM)".to_owned())
+        );
+        assert!(handed_from(json!({ "answered": false })).is_err());
     }
 
     #[test]
@@ -440,6 +578,7 @@ mod tests {
                 job_step: Some("importing".into()),
                 game_running: false,
                 engine_commit: "fb096228e".into(),
+                files: Vec::new(),
             })
         );
         assert_eq!(

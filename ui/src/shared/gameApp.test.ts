@@ -32,6 +32,7 @@ function data(patch: Partial<GameAppData> = {}): GameAppData {
     jobStep: null,
     gameRunning: false,
     engineCommit: "c4050b171",
+    files: [],
     ...patch,
   };
 }

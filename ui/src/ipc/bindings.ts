@@ -3577,6 +3577,11 @@ export type GameAppData = {
 	jobStep: string | null,
 	gameRunning: boolean,
 	engineCommit: string,
+	/**
+	 *  The kinds of files it takes from the client (contract 2's
+	 *  `files_begin`), of `maps`, `mods` and `game`: none before contract 2.
+	 */
+	files: string[],
 };
 
 /**  How a game the game app was asked for ended, or its setup screen. */

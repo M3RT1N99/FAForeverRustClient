@@ -153,6 +153,9 @@ pub struct GameAppData {
     pub job_step: Option<String>,
     pub game_running: bool,
     pub engine_commit: String,
+    /// The kinds of files it takes from the client (contract 2's
+    /// `files_begin`), of `maps`, `mods` and `game`: none before contract 2.
+    pub files: Vec<String>,
 }
 
 /// The game app's `last_game`.

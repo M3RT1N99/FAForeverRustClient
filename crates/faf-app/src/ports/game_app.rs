@@ -37,6 +37,10 @@ pub struct GameAppStart {
     pub rejoin: Option<Rejoin>,
     /// A replay file in SCFA's format, which the game app is handed to read.
     pub replay: Option<PathBuf>,
+    /// The folder of the generated map `map` names, as the client made it: the
+    /// game app gets it before the start where it lacks it and takes maps
+    /// (contract 2's files), as FAF's map vault has no generated maps.
+    pub generated_map: Option<PathBuf>,
 }
 
 /// A start the game app took: its game runs.
@@ -56,12 +60,18 @@ pub trait GameAppPort: Send + Sync {
 }
 
 /// A map folder name as the game app's contract takes it: lower case, of
-/// `a-z 0-9 _ . -`, at most 64 long, and no `.` or `..`. FAF's folder names
-/// fit once lowered; one that does not is left out rather than refused, so
-/// a map the phone already has still plays.
+/// `a-z 0-9 _ . -`, at most 64 long, or 128 for a generated map's
+/// (`neroxis_map_generator_...`), and no `.` or `..`. FAF's folder names fit
+/// once lowered; one that does not is left out rather than refused, so a map
+/// the phone already has still plays.
 pub fn contract_map_name(folder: &str) -> Option<String> {
     let name = folder.to_ascii_lowercase();
-    let fits = (1..=64).contains(&name.len())
+    let longest = if name.starts_with(faf_domain::protocol::map_generator::GENERATED_MAP_PREFIX) {
+        128
+    } else {
+        64
+    };
+    let fits = (1..=longest).contains(&name.len())
         && name.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_.-".contains(&byte)
         })
@@ -127,6 +137,25 @@ mod tests {
         ] {
             assert_eq!(contract_map_name(refused), None, "{refused}");
         }
+    }
+
+    #[test]
+    fn a_generated_map_s_name_may_be_twice_as_long() {
+        let tournament = "neroxis_map_generator_1.22.10_zikhnmso7d5p6_aieaeaa_aaaaaadlb4mc2";
+        assert_eq!(
+            contract_map_name(tournament).as_deref(),
+            Some(tournament),
+            "65 long"
+        );
+        let longest = format!("neroxis_map_generator_1.22.2_{}", "a".repeat(128 - 29));
+        assert_eq!(longest.len(), 128);
+        assert!(contract_map_name(&longest).is_some());
+        assert_eq!(contract_map_name(&format!("{longest}a")), None, "129 long");
+        assert_eq!(
+            contract_map_name(&format!("x{}", "a".repeat(64))),
+            None,
+            "only a generated map's"
+        );
     }
 
     #[test]

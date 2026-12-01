@@ -39,6 +39,7 @@ function status(jobStep: string | null): GameAppStatus {
       jobStep,
       gameRunning: false,
       engineCommit: "c4050b171",
+      files: [],
     },
     lastGame: null,
     silentUpdate: false,

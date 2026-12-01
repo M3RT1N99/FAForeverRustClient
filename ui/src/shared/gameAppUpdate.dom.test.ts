@@ -38,6 +38,7 @@ function status(patch: Partial<GameAppStatus> = {}, running = false): GameAppSta
       jobStep: null,
       gameRunning: running,
       engineCommit: "c4050b171",
+      files: [],
     },
     lastGame: null,
     silentUpdate: true,

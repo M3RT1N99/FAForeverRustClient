@@ -72,9 +72,11 @@ pub(crate) fn plugins(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
             "android-game-app",
             "GameAppPlugin",
             |app, game_app| {
+                let cache = app.path().app_cache_dir()?;
                 faf_app::infra::game_app::set_game_app(Arc::new(GameAppLauncher {
                     plugin: game_app.clone(),
-                    replays: app.path().app_cache_dir()?.join("replays"),
+                    replays: cache.join("replays"),
+                    maps: cache.join("maps-for-the-game-app"),
                 }));
                 app.manage(GameApp(game_app));
                 app.manage(GameAppUpdates::faf());
@@ -539,12 +541,16 @@ pub(crate) async fn game_app_play(
 }
 
 /// The game app as `faf_app` starts games and replays in it: its PLAY, with
-/// a replay file handed over through this app's file provider.
+/// a replay file handed over through this app's file provider, and a
+/// generated map through the game app's own inbox before it.
 struct GameAppLauncher {
     plugin: PluginHandle<Wry>,
     /// Where a replay waits for the game app to read it: the cache, which the
     /// file provider shares (`res/xml/file_paths.xml`).
     replays: PathBuf,
+    /// Where a generated map's zip is made, in the cache, until the game app
+    /// has it.
+    maps: PathBuf,
 }
 
 /// How often the game app's status is asked while a start is handed over.
@@ -571,6 +577,58 @@ impl GameAppLauncher {
             .await
             .map_err(|error| format!("could not hand the replay over: {error}"))?;
         Ok(copy.to_string_lossy().into_owned())
+    }
+
+    /// Bring the game app the generated map `start` plays, from `folder`,
+    /// where it lacks it and takes maps from the client (contract 2's
+    /// `start_needs` and *The files*): its zip, begun, written and committed.
+    /// A game app that takes none gets the start as it is, and answers it with
+    /// `NO_MAP` where its own vault lacks the map.
+    async fn bring_map(
+        &self,
+        status: &GameAppStatus,
+        start: &GameAppStart,
+        folder: &Path,
+    ) -> Result<(), String> {
+        let Some(map) = start.map.clone() else {
+            return Ok(());
+        };
+        if !crate::game_app::takes_files(status, "maps") {
+            tracing::info!(%map, "FAF's game app takes no maps from the client: the start goes as it is");
+            return Ok(());
+        }
+        let needs: serde_json::Value = call(
+            &self.plugin,
+            "startNeeds",
+            crate::game_app::play_start(start.clone(), None),
+        )
+        .await
+        .map_err(|error| format!("could not ask FAF's game app what the start needs: {error}"))?;
+        if crate::game_app::map_ready_from(needs)? {
+            tracing::info!(%map, "FAF's game app has the generated map");
+            return Ok(());
+        }
+        let zip = self.maps.join(format!("{map}.zip"));
+        let (from, to) = (folder.to_owned(), zip.clone());
+        let zipped =
+            tokio::task::spawn_blocking(move || faf_app::infra::game_app::zip_map(&from, &to))
+                .await
+                .map_err(|_| "zipping the map stopped".to_owned())??;
+        let file = crate::game_app::FileArgs {
+            version: 0,
+            entry: format!("maps/{map}.zip"),
+            path: zip.to_string_lossy().into_owned(),
+            size: i64::try_from(zipped.size).unwrap_or(i64::MAX),
+            md5: zipped.md5,
+        };
+        let handed: Result<serde_json::Value, String> =
+            call(&self.plugin, "handOverFile", file).await;
+        let _ = tokio::fs::remove_file(&zip).await;
+        crate::game_app::handed_from(
+            handed.map_err(|error| format!("could not hand the map to FAF's game app: {error}"))?,
+        )?;
+        tracing::info!(%map, bytes = zipped.size, "handed the generated map to FAF's game app");
+        Ok(())
     }
 
     async fn game_running(&self) -> bool {
@@ -647,6 +705,9 @@ impl GameAppPort for GameAppLauncher {
         );
         if let Some(refusal) = crate::game_app::refusal_before_start(&status) {
             return Err(refusal.to_owned());
+        }
+        if let Some(folder) = &start.generated_map {
+            self.bring_map(&status, &start, folder).await?;
         }
         let replay_path = match &start.replay {
             Some(replay) => Some(self.hand_over(replay).await?),
