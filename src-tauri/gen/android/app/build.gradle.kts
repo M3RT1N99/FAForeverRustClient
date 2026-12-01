@@ -156,6 +156,50 @@ abstract class PrepareFafUid : DefaultTask() {
     }
 }
 
+// The map generator's Java runtime, for test builds only: scripts/ensure-neroxis-android.mjs packs
+// the one NEROXIS_ANDROID_RUNTIMES names as assets/neroxis-java/<abi>, with its `java`, which it
+// builds with the NDK as <abi>/libneroxis_java.so, and the NDK's libc++_shared.so beside it.
+// Without it, it packs nothing.
+abstract class PrepareNeroxisJava : DefaultTask() {
+    @get:Input
+    abstract val abis: ListProperty<String>
+
+    @get:Internal
+    abstract val repository: DirectoryProperty
+
+    @get:Internal
+    abstract val ndk: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val jniLibsDirectory: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val assetsDirectory: DirectoryProperty
+
+    @get:Inject
+    abstract val execOperations: ExecOperations
+
+    init {
+        // It reads NEROXIS_ANDROID_RUNTIMES and the runtimes there, out of Gradle's sight.
+        outputs.upToDateWhen { false }
+    }
+
+    @TaskAction
+    fun prepare() {
+        execOperations.exec {
+            workingDir = repository.get().asFile
+            commandLine(
+                listOf(
+                    "node", "scripts/ensure-neroxis-android.mjs",
+                    "--jni-libs", jniLibsDirectory.get().asFile.path,
+                    "--assets", assetsDirectory.get().asFile.path,
+                    "--ndk", ndk.get().asFile.path,
+                ) + abis.get().flatMap { listOf("--abi", it) },
+            )
+        }
+    }
+}
+
 // The licence and notice files in the jars and AARs on a variant's runtime classpath, for
 // scripts/android-notices.mjs. AGP leaves META-INF/LICENSE and its kind out of the APK, so the
 // notice is where their texts reach the app.
@@ -312,6 +356,13 @@ androidComponents {
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(prepareFafUid, PrepareFafUid::jniLibsDirectory)
         variant.sources.assets?.addGeneratedSourceDirectory(prepareFafUid, PrepareFafUid::assetsDirectory)
+        val prepareNeroxisJava = tasks.register<PrepareNeroxisJava>("prepare${name}NeroxisJava") {
+            abis.set(abiList)
+            repository.set(rootProject.layout.projectDirectory.dir("../../.."))
+            ndk.set(androidComponents.sdkComponents.ndkDirectory)
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(prepareNeroxisJava, PrepareNeroxisJava::jniLibsDirectory)
+        variant.sources.assets?.addGeneratedSourceDirectory(prepareNeroxisJava, PrepareNeroxisJava::assetsDirectory)
         val classpath = variant.runtimeConfiguration.incoming
         val downloaded = classpath.artifactView { componentFilter { it !is ProjectComponentIdentifier } }.artifacts
         // The app itself is the root of the graph, not one of its libraries.

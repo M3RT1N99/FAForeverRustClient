@@ -103,6 +103,10 @@ class MainActivity : TauriActivity() {
     // Android runs an app's own programs only from its native library folder, and faf-uid
     // reports the ANDROID_ID only Java can read.
     Os.setenv("FAF_NATIVE_LIBRARY_DIR", applicationInfo.nativeLibraryDir, true)
+    // The map generator's Java runtime (crates/faf-app/src/infra/android_java.rs), which a test
+    // build packs as assets of this APK, is unpacked from it into the folder no backup takes.
+    Os.setenv("FAF_APK_PATH", applicationInfo.sourceDir, true)
+    Os.setenv("FAF_NO_BACKUP_DIR", noBackupFilesDir.absolutePath, true)
     Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)?.let {
       Os.setenv("FAF_UID_ANDROID_ID", it, true)
     }

@@ -177,7 +177,16 @@ struct GeneratorRun {
     child: tokio::process::Child,
     lines: tokio::io::Split<BufReader<tokio::process::ChildStdout>>,
     names: Vec<String>,
+    /// The JVM said it ran out of memory.
+    out_of_memory: bool,
 }
+
+/// What the JVM prints, on its output or its errors, when it runs out of memory.
+const OUT_OF_MEMORY: &str = "java.lang.OutOfMemoryError";
+
+/// How many times the desktop's three minutes a map may take: a phone is slower, by
+/// how much is not measured yet, so five times, 15 minutes a map, until it is.
+const DEADLINE_FACTOR: u64 = if cfg!(target_os = "android") { 5 } else { 1 };
 
 /// Add the map names in one line of generator output to `names`, once each.
 fn note_map_names(names: &mut Vec<String>, line: &str) {
@@ -291,7 +300,14 @@ pub(crate) fn generator_dir() -> PathBuf {
             return PathBuf::from(dir);
         }
     }
-    let data_dir = crate::infra::project_dirs().map(|dirs| dirs.data_dir().to_path_buf());
+    // In the Android app, the folder no backup takes (MainActivity passes it): the JARs
+    // and the Java runtime are some 200 MB, and Android's backup takes nothing of an app
+    // whose files are more than 25 MB.
+    let no_backup = std::env::var_os("FAF_NO_BACKUP_DIR")
+        .filter(|dir| cfg!(target_os = "android") && !dir.is_empty())
+        .map(PathBuf::from);
+    let data_dir = no_backup
+        .or_else(|| crate::infra::project_dirs().map(|dirs| dirs.data_dir().to_path_buf()));
     default_generator_dir(cfg!(target_os = "android"), data_dir.as_deref())
 }
 
@@ -625,6 +641,29 @@ impl NeroxisMapGenerator {
         }
     }
 
+    /// The JVM that runs `jar`, with its options, for a map of `map_size` where one is
+    /// made: the Java runtime Settings or the computer has, or in the Android app the one
+    /// the app packs, which the first use unpacks ([`crate::infra::android_java`]).
+    async fn java_command(&self, jar: &Path, map_size: Option<u32>) -> Result<Command, String> {
+        if cfg!(target_os = "android") {
+            let java_dir = self.config.generator_dir().join("java");
+            let java =
+                tokio::task::spawn_blocking(move || crate::infra::android_java::bundled(&java_dir))
+                    .await
+                    .map_err(|_| "unpacking the Java runtime stopped".to_string())??;
+            let mut command = Command::new(&java.launcher);
+            command.envs(java.environment()).args(android_jvm_options(
+                jar,
+                map_size,
+                total_memory(),
+            ));
+            return Ok(command);
+        }
+        let mut command = Command::new(self.config.java_path());
+        command.args(jvm_options(jar));
+        Ok(command)
+    }
+
     /// Run the generator and collect the map names it reports.
     ///
     async fn run_generator(
@@ -658,9 +697,11 @@ impl NeroxisMapGenerator {
         }
         self.log_line(&header).await;
 
-        let mut command = Command::new(self.config.java_path());
+        let mut command = match self.java_command(jar, map_size_of(&args)).await {
+            Ok(command) => command,
+            Err(reason) => return RunOutcome::Failed(reason),
+        };
         command
-            .args(jvm_options(jar))
             .arg("-jar")
             .arg(jar)
             .args(&args)
@@ -674,12 +715,10 @@ impl NeroxisMapGenerator {
         crate::infra::hide_console(&mut command);
         let mut child = match command.spawn() {
             Ok(child) => child,
-            Err(e) => {
-                return RunOutcome::Failed(format!(
+            Err(e) => return RunOutcome::Failed(format!(
                 "could not start the map generator ({}): {e}. Java is required to generate maps.",
-                self.config.java_path()
-            ))
-            }
+                command.as_std().get_program().to_string_lossy()
+            )),
         };
 
         let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
@@ -690,6 +729,7 @@ impl NeroxisMapGenerator {
             child,
             lines: BufReader::new(stdout).split(b'\n'),
             names: Vec::new(),
+            out_of_memory: false,
         };
 
         // Drain stderr concurrently. The generator prints usage help there on a
@@ -709,9 +749,10 @@ impl NeroxisMapGenerator {
         // A `--visualize` run opens a viewer window and stays alive on purpose,
         // so it is exempt from the timeout: the Java client's `GenerateMapTask`
         // makes the same exception. Everything else gets three minutes per
-        // map it was asked for: see `generation_timeout_seconds`.
+        // map it was asked for: see `generation_timeout_seconds`, and
+        // `DEADLINE_FACTOR` for a phone.
         let untimed = map_generator::runs_without_timeout(&args);
-        let limit_seconds = map_generator::generation_timeout_seconds(&args);
+        let limit_seconds = map_generator::generation_timeout_seconds(&args) * DEADLINE_FACTOR;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(limit_seconds);
         // `None` disables every deadline below without duplicating the loop.
         let remaining = || -> Option<Duration> {
@@ -754,6 +795,7 @@ impl NeroxisMapGenerator {
                     }
                     self.log_line(&line).await;
                     note_map_names(&mut run.names, &line);
+                    run.out_of_memory |= line.contains(OUT_OF_MEMORY);
                     // The generator's own output is the only progress signal.
                     let _ = progress
                         .send(GeneratorUpdate::Status(GeneratorStatus::Generating {
@@ -808,6 +850,11 @@ impl NeroxisMapGenerator {
         // From here the generator has exited, so what it left of a failed run
         // can be cleared straight away.
         if !status.success() {
+            if let Some(reason) =
+                memory_failure(status, run.out_of_memory || errors.contains(OUT_OF_MEMORY))
+            {
+                return RunOutcome::Failed(reason);
+            }
             // The generator's first stderr line is its actual complaint
             // ("Spawn Count `5` not a multiple of Num Teams `2`"); everything
             // after it is the usage dump, which would bury it.
@@ -846,9 +893,8 @@ impl NeroxisMapGenerator {
         args: &[&str],
         limit: Duration,
     ) -> Result<String, String> {
-        let mut command = Command::new(self.config.java_path());
+        let mut command = self.java_command(jar, None).await?;
         command
-            .args(jvm_options(jar))
             .arg("-jar")
             .arg(jar)
             .args(args)
@@ -863,14 +909,18 @@ impl NeroxisMapGenerator {
         // Never windowed: these run while the dialog is being filled in, and
         // are not the run anybody asked to watch.
         crate::infra::hide_console(&mut command);
+        let program = command
+            .as_std()
+            .get_program()
+            .to_string_lossy()
+            .into_owned();
         let output = tokio::time::timeout(limit, command.output())
             .await
             .map_err(|_| "the map generator did not answer in time".to_string())?
             .map_err(|e| {
                 format!(
-                "could not start the map generator ({}): {e}. Java is required to generate maps.",
-                self.config.java_path()
-            )
+                    "could not start the map generator ({program}): {e}. Java is required to generate maps."
+                )
             })?;
 
         if output.status.success() {
@@ -883,8 +933,7 @@ impl NeroxisMapGenerator {
         // between a fixable report and a mystery.
         if stderr.contains("UnsupportedClassVersionError") {
             return Err(format!(
-                "the Java runtime at {} is too old for this map generator release: install a newer Java, or point FAF_JAVA_PATH at one",
-                self.config.java_path()
+                "the Java runtime at {program} is too old for this map generator release: install a newer Java, or point FAF_JAVA_PATH at one"
             ));
         }
         // picocli colours its errors; the escape sequences are noise in a
@@ -1583,6 +1632,14 @@ fn strip_ansi_block(text: &str) -> String {
 /// 22.2 and 22.5 s against 29.2 and 31.8 s with G1, which was barely faster
 /// than the 31.5 s of running them one after the other.
 fn jvm_options(jar: &Path) -> Vec<std::ffi::OsString> {
+    let mut options = class_archive_options(jar);
+    options.push("-XX:+UseParallelGC".into());
+    options
+}
+
+/// The options every generator's JVM starts with: unknown ones ignored, and the class
+/// data archive beside the JAR, made by the first run and read by every later one.
+fn class_archive_options(jar: &Path) -> Vec<std::ffi::OsString> {
     let mut archive = std::ffi::OsString::from("-XX:SharedArchiveFile=");
     archive.push(jar.with_extension("jsa"));
     vec![
@@ -1591,8 +1648,100 @@ fn jvm_options(jar: &Path) -> Vec<std::ffi::OsString> {
         archive,
         "-Xlog:cds=off".into(),
         "-Xlog:cds+dynamic=off".into(),
-        "-XX:+UseParallelGC".into(),
     ]
+}
+
+/// The JVM's options in the Android app, which packs the runtime the generator runs on.
+///
+/// - The processor count and the virtual threads' parallelism pinned at 8. The generator
+///   (1.20 to 1.22 at least) places props and units at once, and both copy one mask, a
+///   copy that splits the mask's random generator: which copy comes first picks the
+///   generator the civilian bases are placed with. Every count from three to twenty
+///   gave the same maps, but with one or two, as a phone may leave a process, the bases
+///   moved. Eight, as a desktop of eight cores runs it.
+/// - The serial collector: the generator is the only job then, and the parallel one's
+///   threads would compete with it for a phone's few fast cores.
+/// - The heap for the map's size ([`generator_heap_mib`]), and the JVM's end at its
+///   first out-of-memory error: a map that needs more fails at once, and says why,
+///   rather than run on until Android stops it or the deadline passes.
+/// - No display, as Android has none for Java, and temporary files in the app's cache,
+///   `TMPDIR`: the runtime's default, `/tmp`, does not exist there.
+fn android_jvm_options(
+    jar: &Path,
+    map_size: Option<u32>,
+    total_memory: Option<u64>,
+) -> Vec<std::ffi::OsString> {
+    let mut options = class_archive_options(jar);
+    let mut temporary = std::ffi::OsString::from("-Djava.io.tmpdir=");
+    temporary.push(std::env::temp_dir());
+    options.extend([
+        "-XX:ActiveProcessorCount=8".into(),
+        "-Djdk.virtualThreadScheduler.parallelism=8".into(),
+        "-XX:+UseSerialGC".into(),
+        format!("-Xmx{}m", generator_heap_mib(map_size, total_memory)).into(),
+        "-XX:+ExitOnOutOfMemoryError".into(),
+        "-Djava.awt.headless=true".into(),
+        temporary,
+    ]);
+    options
+}
+
+/// The heap a generator in the Android app gets for a map of `map_size`, in MiB: three
+/// for each 1024 square units of the map, 768 for a 512 map. The Android check's 51 maps
+/// of 1.20 to 1.22, on the serial collector, needed a heap after a collection of up to
+/// 86 MiB at 256, 410 at 512, 1068 at 768 and 1614 at 1024, where one ran only just in
+/// 2.5 GiB: this is about half again on top, and grows with the map's area as they did.
+/// An unknown size is that of a 1024 map.
+///
+/// Never more than 2.5 GiB, nor two fifths of the device's memory, which leaves the rest
+/// to Android and the apps: a map that needs more fails with a message that says so.
+fn generator_heap_mib(map_size: Option<u32>, total_memory: Option<u64>) -> u64 {
+    const FLOOR: u64 = 384;
+    const CEILING: u64 = 2560;
+    let size = u64::from(map_size.unwrap_or(1024));
+    let ceiling = total_memory.map_or(CEILING, |total| {
+        (total / (1024 * 1024) * 2 / 5).min(CEILING)
+    });
+    (size * size * 3 / 1024).max(FLOOR).min(ceiling)
+}
+
+/// The size of the map a generator run makes, where its arguments say: the size in the
+/// name it reproduces, or `--map-size`'s.
+fn map_size_of(args: &[String]) -> Option<u32> {
+    args.windows(2).find_map(|pair| match pair[0].as_str() {
+        "--map-name" => faf_domain::protocol::map_generator_name::decode(&pair[1])
+            .map(|decoded| decoded.map_size),
+        "--map-size" => pair[1].parse().ok(),
+        _ => None,
+    })
+}
+
+/// A generation's failure when the JVM ran out of memory ([`memory_failure`]).
+pub const OUT_OF_MEMORY_REASON: &str =
+    "the map generator ran out of memory: this device cannot give a map of this size the memory it needs";
+
+/// A generation's failure when the system stopped the JVM ([`memory_failure`]).
+pub const KILLED_REASON: &str =
+    "the system stopped the map generator, most likely because the device ran short of memory";
+
+/// Why a generator that failed with `status` stopped, when it was for want of memory:
+/// Java's out-of-memory error, which ends the JVM in the Android app
+/// ([`android_jvm_options`]), or a kill, which is how Android, or Linux, stops a process
+/// when the device runs short.
+fn memory_failure(status: std::process::ExitStatus, out_of_memory: bool) -> Option<String> {
+    if out_of_memory {
+        return Some(OUT_OF_MEMORY_REASON.to_string());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if status.signal() == Some(9) {
+            return Some(KILLED_REASON.to_string());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = status;
+    None
 }
 
 /// How much memory one generator may take for a map of this size, in bytes.
@@ -1676,23 +1825,41 @@ fn available_memory() -> Option<u64> {
 
 /// Physical memory the system could hand out right now, in bytes: the
 /// kernel's own estimate, which counts reclaimable cache as available.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn available_memory() -> Option<u64> {
     let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
     meminfo_available(&meminfo)
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
 fn available_memory() -> Option<u64> {
     None
 }
 
+/// The device's memory, in bytes, where the generator's heap is capped by it: in the
+/// Android app ([`generator_heap_mib`]).
+fn total_memory() -> Option<u64> {
+    if !cfg!(target_os = "android") {
+        return None;
+    }
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+    meminfo_field(&meminfo, "MemTotal:")
+}
+
 /// `MemAvailable` out of `/proc/meminfo`, which states it in kibibytes.
-#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "android", test)),
+    allow(dead_code)
+)]
 fn meminfo_available(meminfo: &str) -> Option<u64> {
+    meminfo_field(meminfo, "MemAvailable:")
+}
+
+/// The field `name` out of `/proc/meminfo`, in bytes: it states them in kibibytes.
+fn meminfo_field(meminfo: &str, name: &str) -> Option<u64> {
     meminfo
         .lines()
-        .find_map(|line| line.strip_prefix("MemAvailable:"))
+        .find_map(|line| line.strip_prefix(name))
         .and_then(|rest| {
             rest.trim()
                 .trim_end_matches("kB")
@@ -2833,6 +3000,87 @@ mod tests {
         // A kernel too old for the line says nothing rather than zero, which
         // would have allowed no generator at all.
         assert_eq!(meminfo_available("MemTotal: 1 kB\nMemFree: 1 kB\n"), None);
+        assert_eq!(meminfo_field(meminfo, "MemTotal:"), Some(16_303_848 * 1024));
+    }
+
+    #[test]
+    fn a_phone_s_generator_heap_follows_the_map_s_area_up_to_its_caps() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        assert_eq!(generator_heap_mib(Some(256), None), 384, "the floor");
+        assert_eq!(generator_heap_mib(Some(512), None), 768);
+        assert_eq!(generator_heap_mib(Some(768), None), 1728);
+        assert_eq!(
+            generator_heap_mib(Some(1024), None),
+            2560,
+            "2.5 GiB at most"
+        );
+        assert_eq!(
+            generator_heap_mib(None, None),
+            2560,
+            "an unknown size is a 1024 map's"
+        );
+        // Two fifths of a 4 GiB phone: a 768 map gets what is left, and fails if it is too little.
+        assert_eq!(generator_heap_mib(Some(768), Some(4 * GIB)), 1638);
+        assert_eq!(generator_heap_mib(Some(512), Some(12 * GIB)), 768);
+    }
+
+    #[test]
+    fn a_phone_s_jvm_pins_the_processors_and_its_heap() {
+        let options =
+            android_jvm_options(Path::new("/gen/MapGenerator_1.22.2.jar"), Some(512), None);
+        let options: Vec<String> = options
+            .iter()
+            .map(|o| o.to_string_lossy().into_owned())
+            .collect();
+        for expected in [
+            "-XX:ActiveProcessorCount=8",
+            "-Djdk.virtualThreadScheduler.parallelism=8",
+            "-XX:+UseSerialGC",
+            "-Xmx768m",
+            "-XX:+ExitOnOutOfMemoryError",
+            "-Djava.awt.headless=true",
+        ] {
+            assert!(
+                options.iter().any(|o| o == expected),
+                "{expected} in {options:?}"
+            );
+        }
+        assert!(options.iter().any(|o| o.starts_with("-Djava.io.tmpdir=")));
+        assert!(!options.iter().any(|o| o == "-XX:+UseParallelGC"));
+    }
+
+    #[test]
+    fn a_run_s_map_size_comes_from_the_name_or_the_size_option() {
+        let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            map_size_of(&args(&[
+                "--map-name",
+                "neroxis_map_generator_1.22.2_aaaaaaaaaaacc_baiae"
+            ])),
+            Some(1024)
+        );
+        assert_eq!(
+            map_size_of(&args(&["--map-size", "640", "--seed", "1"])),
+            Some(640)
+        );
+        assert_eq!(map_size_of(&args(&["--help"])), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_generator_that_ran_out_of_memory_or_was_killed_says_so() {
+        use std::os::unix::process::ExitStatusExt;
+        let exited = |code: i32| std::process::ExitStatus::from_raw(code << 8);
+        let killed = std::process::ExitStatus::from_raw(9);
+        assert!(
+            memory_failure(exited(3), true).is_some_and(|reason| reason.contains("out of memory"))
+        );
+        assert!(memory_failure(killed, false).is_some_and(|reason| reason.contains("memory")));
+        assert_eq!(
+            memory_failure(exited(1), false),
+            None,
+            "another failure keeps its own reason"
+        );
     }
 
     #[test]

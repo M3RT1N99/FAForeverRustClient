@@ -64,6 +64,7 @@ pub const OFFLINE_FAF_ID: i32 = 101;
 /// The login that goes with [`OFFLINE_FAF_ID`].
 pub const OFFLINE_FAF_NAME: &str = "Nuggets";
 
+pub(crate) mod android_java;
 pub mod auth;
 pub mod backgrounds;
 pub mod borderless;
