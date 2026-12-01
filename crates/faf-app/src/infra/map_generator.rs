@@ -715,10 +715,12 @@ impl NeroxisMapGenerator {
         crate::infra::hide_console(&mut command);
         let mut child = match command.spawn() {
             Ok(child) => child,
-            Err(e) => return RunOutcome::Failed(format!(
-                "could not start the map generator ({}): {e}. Java is required to generate maps.",
-                command.as_std().get_program().to_string_lossy()
-            )),
+            Err(e) => {
+                let program = command.as_std().get_program().to_string_lossy();
+                return RunOutcome::Failed(format!(
+                    "could not start the map generator ({program}): {e}. Java is required to generate maps."
+                ));
+            }
         };
 
         let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
