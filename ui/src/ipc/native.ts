@@ -24,6 +24,7 @@ import type {
   GameAppUpdate,
   LogPreview,
   MapAnalysis,
+  MapCheck,
   MarkedMapPreview,
   NotificationDisplay,
   NotificationPopupBatch,
@@ -47,6 +48,7 @@ export type {
   LogIssue,
   LogPreview,
   MapAnalysis,
+  MapCheck,
   MapLayerPicture,
   MarkedMapPreview,
   NotificationPopupBatch,
@@ -273,6 +275,32 @@ export const native = {
    */
   shareClientLogs(title: string): Promise<string | null> {
     return invoke("share_client_logs", { title });
+  },
+
+  /**
+   * Android only: the map generator's check of a test build that packs a Java
+   * runtime, how far it is; `available` is false in every other build.
+   */
+  mapCheck(): Promise<MapCheck> {
+    return invoke<MapCheck>("map_check");
+  },
+
+  /** Android only: start the map generator's check, unless it runs. */
+  mapCheckStart(): Promise<void> {
+    return invoke("map_check_start");
+  },
+
+  /** Android only: stop the map generator's check. */
+  mapCheckStop(): Promise<void> {
+    return invoke("map_check_stop");
+  },
+
+  /**
+   * Android only: zip what the map generator's check found and hand the zip
+   * to the share sheet under `title`.
+   */
+  shareMapCheck(title: string): Promise<void> {
+    return invoke("share_map_check", { title });
   },
 
   /**

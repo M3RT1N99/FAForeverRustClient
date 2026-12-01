@@ -291,7 +291,7 @@ fn version_policy_from_env() -> VersionPolicy {
 
 /// Cache directory for generator JARs. Kept out of the maps folder so a
 /// "delete generated maps" sweep never removes the generators themselves.
-pub(crate) fn generator_dir() -> PathBuf {
+pub fn generator_dir() -> PathBuf {
     if let Some(dir) = crate::infra::paths::map_generator_dir() {
         return dir;
     }

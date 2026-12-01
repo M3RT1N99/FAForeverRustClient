@@ -5563,6 +5563,31 @@ export type MapAnalysis = {
 	reclaim: ReclaimPicture,
 };
 
+/**
+ *  A map generator test build's check of the generator on the device (Android): how
+ *  far it is, and what it found so far. `available` is false in every other build, which
+ *  has no check.
+ */
+export type MapCheck = {
+	available: boolean,
+	running: boolean,
+	/**  Maps checked so far, of `total`. */
+	checked: number,
+	total: number,
+	/**  Maps whose every file is the desktop's. */
+	same: number,
+	/**  Maps of which a file differs, is missing or is one the desktop did not make. */
+	differ: number,
+	/**  Maps the device had too little memory for. */
+	memory: number,
+	/**  Maps the generator failed on for another reason, or that were stopped. */
+	failed: number,
+	/**  The map being made now. */
+	current: string | null,
+	/**  Why the check could not run, when it could not. */
+	problem: string | null,
+};
+
 /**  A map being added to or edited in a tournament's own map database. */
 export type MapDraft = {
 	/**  Empty to add a new map; an existing id edits that one. */

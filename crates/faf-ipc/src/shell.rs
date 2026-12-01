@@ -79,6 +79,31 @@ pub struct ReportContext {
     pub device: String,
 }
 
+/// A map generator test build's check of the generator on the device (Android): how
+/// far it is, and what it found so far. `available` is false in every other build, which
+/// has no check.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MapCheck {
+    pub available: bool,
+    pub running: bool,
+    /// Maps checked so far, of `total`.
+    pub checked: u32,
+    pub total: u32,
+    /// Maps whose every file is the desktop's.
+    pub same: u32,
+    /// Maps of which a file differs, is missing or is one the desktop did not make.
+    pub differ: u32,
+    /// Maps the device had too little memory for.
+    pub memory: u32,
+    /// Maps the generator failed on for another reason, or that were stopped.
+    pub failed: u32,
+    /// The map being made now.
+    pub current: Option<String>,
+    /// Why the check could not run, when it could not.
+    pub problem: Option<String>,
+}
+
 /// The FAF game app on Android (`io.github.m3rt1n99.fafre`), the game this
 /// client starts there, as its launcher contract answers.
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]

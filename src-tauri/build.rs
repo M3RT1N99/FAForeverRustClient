@@ -64,6 +64,17 @@ fn main() {
         println!("cargo:rustc-cfg=faf_uid_test_build");
     }
 
+    // A map generator test build: an APK that packs a Java runtime for the map generator
+    // (`NEROXIS_ANDROID_RUNTIMES`, scripts/ensure-neroxis-android.mjs). Only such a build
+    // has `android::map_check`, the check of the generator on the device that comes with it.
+    println!("cargo:rustc-check-cfg=cfg(map_check_build)");
+    println!("cargo:rerun-if-env-changed=NEROXIS_ANDROID_RUNTIMES");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android")
+        && env::var_os("NEROXIS_ANDROID_RUNTIMES").is_some_and(|folder| !folder.is_empty())
+    {
+        println!("cargo:rustc-cfg=map_check_build");
+    }
+
     tauri_build::build();
 }
 

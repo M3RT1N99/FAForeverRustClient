@@ -2,14 +2,14 @@
 
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { en } from "../../i18n/catalog/en";
 import { failOnConsoleError } from "../../testing/consoleGuard";
 import { DiagnosticsSettingsSection } from "./DiagnosticsSettingsSection";
 
-const { shareClientLogs } = vi.hoisted(() => ({ shareClientLogs: vi.fn() }));
+const { shareClientLogs, mapCheck } = vi.hoisted(() => ({ shareClientLogs: vi.fn(), mapCheck: vi.fn() }));
 vi.mock("../../ipc/client");
-vi.mock("../../ipc/native", () => ({ native: { shareClientLogs } }));
+vi.mock("../../ipc/native", () => ({ native: { shareClientLogs, mapCheck } }));
 // The Android client: no folder to open, so the logs leave through the share sheet.
 vi.mock("../../shared/platform", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../shared/platform")>()),
@@ -18,6 +18,8 @@ vi.mock("../../shared/platform", async (importOriginal) => ({
 }));
 
 failOnConsoleError();
+// A build without the map generator's check, as every release is.
+beforeEach(() => mapCheck.mockResolvedValue({ available: false }));
 afterEach(() => vi.resetAllMocks());
 
 const exportButton = () => screen.getByRole("button", { name: en["settings.diagnostics.exportLogs"] });

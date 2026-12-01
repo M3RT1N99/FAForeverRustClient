@@ -112,6 +112,7 @@ pub mod lobby_ws;
 pub mod log_export;
 pub mod log_scrub;
 pub mod map_analysis;
+pub mod map_check;
 pub mod map_generator;
 pub mod map_markers;
 pub mod maps;

@@ -25,6 +25,8 @@ class ShareArgs {
   lateinit var path: String
   lateinit var mime: String
   lateinit var title: String
+  // The game app's logs beside it, for a share of the client's.
+  var gameLogs: Boolean = true
 }
 
 // The client's logs leave Android through the share sheet, and a problem
@@ -99,7 +101,7 @@ class DiagnosticsPlugin(private val activity: Activity) : Plugin(activity) {
         val uris = arrayListOf(
           FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", File(args.path)),
         )
-        val gameLogs = gameLogs()
+        val gameLogs = if (args.gameLogs) gameLogs() else null
         val gameZip = gameLogs?.let { BundleCompat.getParcelable(it, "uri", Uri::class.java) }
         gameZip?.let { uris.add(it) }
         val send = if (uris.size == 1) {

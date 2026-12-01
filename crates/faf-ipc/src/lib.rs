@@ -26,7 +26,7 @@ use specta_typescript::Typescript;
 
 use shell::{
     FrontendMessage, GameAppEnd, GameAppInstall, GameAppLaunch, GameAppStatus, GameAppUpdate,
-    LogPreview, NotificationDisplay, NotificationPopupBatch, PickRequest, ReportContext,
+    LogPreview, MapCheck, NotificationDisplay, NotificationPopupBatch, PickRequest, ReportContext,
     VersionedSnapshot, WebviewEngine,
 };
 
@@ -60,6 +60,7 @@ pub fn typescript_bindings() -> Result<String, specta_typescript::Error> {
         .register::<VersionedSnapshot>()
         .register::<LogPreview>()
         .register::<ReportContext>()
+        .register::<MapCheck>()
         .register::<GameAppStatus>()
         .register::<GameAppLaunch>()
         .register::<GameAppEnd>()

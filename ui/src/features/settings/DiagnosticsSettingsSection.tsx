@@ -19,6 +19,7 @@ const LOG_ISSUE_HELP: Record<LogIssue, string> = {
   soundDriver:
     "https://forum.faforever.com/topic/4084/solutions-for-snd-error-xact-invalid-arg-xact3dapply-failed",
 };
+import { MapCheckRow } from "./MapCheckRow";
 import { SettingRow, SettingsGroup } from "./SettingControls";
 import { useTranslation } from "../../i18n/useTranslation";
 import { foldersCanBeOpened, theGameIsItsOwnApp } from "../../shared/platform";
@@ -98,6 +99,8 @@ export function DiagnosticsSettingsSection() {
           )}
         </div>
       </SettingRow>
+      {/* A map generator test build's check; no other build shows it. */}
+      {!openable && <MapCheckRow />}
       {!openable && (
         <SettingRow label={t("settings.diagnostics.report")} hint={t("settings.diagnostics.reportHint")}>
           <div className="settings-diagnostic-actions">

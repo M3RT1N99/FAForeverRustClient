@@ -866,6 +866,11 @@
   margin: var(--space-2) var(--space-4);
 }
 
+.settings-map-check {
+  margin: var(--space-2) var(--space-4);
+  overflow-wrap: anywhere;
+}
+
 .diagnostic-log-modal { max-width: 900px; }
 
 /* Automatic findings, above the log they came from. Warn-toned rather than

@@ -7,6 +7,8 @@
 
 #[cfg(faf_uid_test_build)]
 pub(crate) mod faf_uid_check;
+#[cfg(map_check_build)]
+mod map_check;
 mod renderer;
 
 use std::path::{Path, PathBuf};
@@ -196,10 +198,13 @@ pub(crate) fn log_background_limits(app: &tauri::AppHandle) {
 
 /// What `DiagnosticsPlugin.share` takes.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ShareArgs {
     path: String,
     mime: &'static str,
     title: String,
+    /// The game app's logs beside the file: the client's logs take them.
+    game_logs: bool,
 }
 
 /// What `DiagnosticsPlugin.share` answers: the game app's reason, when it
@@ -352,6 +357,7 @@ pub(crate) async fn share_client_logs(
                     path: path.to_string_lossy().into_owned(),
                     mime: "application/zip",
                     title,
+                    game_logs: true,
                 },
             )
             .map(|shared| shared.game_logs_missing)
@@ -359,6 +365,93 @@ pub(crate) async fn share_client_logs(
     })
     .await
     .map_err(|_| "the log export stopped".to_string())?
+}
+
+/// The map generator's check of a test build that packs a Java runtime
+/// ([`map_check`]).
+#[cfg(map_check_build)]
+#[tauri::command]
+pub(crate) fn map_check() -> faf_ipc::shell::MapCheck {
+    map_check::status()
+}
+
+/// In any build without the check, one that is not available.
+#[cfg(not(map_check_build))]
+#[tauri::command]
+pub(crate) fn map_check() -> faf_ipc::shell::MapCheck {
+    faf_ipc::shell::MapCheck::default()
+}
+
+/// Start the map generator's check, in the app's cache, unless it runs.
+#[tauri::command]
+pub(crate) fn map_check_start(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(map_check_build)]
+    {
+        let cache = app
+            .path()
+            .app_cache_dir()
+            .map_err(|error| format!("could not find the cache folder: {error}"))?;
+        map_check::start(cache.join("map-check"));
+        Ok(())
+    }
+    #[cfg(not(map_check_build))]
+    {
+        let _ = app;
+        Err("this build has no check of the map generator".to_string())
+    }
+}
+
+/// Stop the map generator's check after the map it makes now.
+#[tauri::command]
+pub(crate) fn map_check_stop() {
+    #[cfg(map_check_build)]
+    map_check::stop();
+}
+
+/// Zip what the map generator's check found into the app's cache and hand the
+/// zip to Android's share sheet under `title`.
+#[tauri::command]
+pub(crate) async fn share_map_check(
+    title: String,
+    app: tauri::AppHandle,
+    diagnostics: tauri::State<'_, Diagnostics>,
+) -> Result<(), String> {
+    #[cfg(map_check_build)]
+    {
+        let out_dir = app
+            .path()
+            .app_cache_dir()
+            .map_err(|error| format!("could not find the cache folder: {error}"))?
+            .join("exports");
+        let plugin = diagnostics.0.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let context = context_of(&plugin)?;
+            let header = format!(
+                "Map generator check: FAF client {} ({}) on {}, {}",
+                context.version, context.commit, context.device, context.system
+            );
+            let path = map_check::export(&out_dir, &header)?;
+            plugin
+                .run_mobile_plugin::<Shared>(
+                    "share",
+                    ShareArgs {
+                        path: path.to_string_lossy().into_owned(),
+                        mime: "application/zip",
+                        title,
+                        game_logs: false,
+                    },
+                )
+                .map(|_| ())
+                .map_err(|error| format!("could not share the check's results: {error}"))
+        })
+        .await
+        .map_err(|_| "the check's export stopped".to_string())?
+    }
+    #[cfg(not(map_check_build))]
+    {
+        let _ = (title, app, diagnostics);
+        Err("this build has no check of the map generator".to_string())
+    }
 }
 
 /// Call `command` on a Kotlin plugin, off the async runtime: the call blocks
