@@ -11,6 +11,9 @@
 *.md text eol=lf
 *.mjs text eol=lf
 *.html text eol=lf
+# Read by bash and by patch on Linux (scripts/android-java): LF on every checkout.
+*.sh text eol=lf
+*.patch text eol=lf
 
 *.png binary
 *.ico binary
