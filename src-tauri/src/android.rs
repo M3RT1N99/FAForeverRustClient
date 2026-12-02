@@ -386,19 +386,22 @@ pub(crate) fn map_check() -> faf_ipc::shell::MapCheck {
 
 /// Start the map generator's check, in the app's cache, unless it runs.
 #[tauri::command]
-pub(crate) fn map_check_start(app: tauri::AppHandle) -> Result<(), String> {
+pub(crate) fn map_check_start(
+    app: tauri::AppHandle,
+    diagnostics: tauri::State<'_, Diagnostics>,
+) -> Result<(), String> {
     #[cfg(map_check_build)]
     {
         let cache = app
             .path()
             .app_cache_dir()
             .map_err(|error| format!("could not find the cache folder: {error}"))?;
-        map_check::start(cache.join("map-check"));
+        map_check::start(cache.join("map-check"), diagnostics.0.clone());
         Ok(())
     }
     #[cfg(not(map_check_build))]
     {
-        let _ = app;
+        let _ = (app, diagnostics);
         Err("this build has no check of the map generator".to_string())
     }
 }

@@ -1,0 +1,67 @@
+# The desktop's lines of the map check's probe of the Java runtime's arithmetic
+# (scripts/android-java/MathProbe.java, src-tauri/src/android/map_check.rs): FAF's Java
+# client's Java 25+36 on Windows, x86_64, in the interpreter, C1 and C2. A device's line
+# that differs names the function whose results are not the desktop's.
+math interpreter jvm 25+36-LTS amd64
+math interpreter Math.sin 4131 3e8db9e51cba18c6 130
+math interpreter Math.cos 4131 f943aa7da7f9c8b6 135
+math interpreter Math.tan 4131 4ab08fb61303e63f 155
+math interpreter Math.asin 4131 4e45ee335cac3771 0
+math interpreter Math.acos 4131 7ee65b0fb88d91c9 0
+math interpreter Math.atan 4131 3bcb3988ad722dff 0
+math interpreter Math.atan2 5321 5aa66ebf6cadc830 0
+math interpreter Math.exp 4131 3aa46cbe74959fb7 385
+math interpreter Math.log 4131 d34bd14c03dabe6b 111
+math interpreter Math.pow 5321 9662dd04c67780c1 394
+math interpreter Math.sqrt 4131 db79bf7ae6c54a41 0
+math interpreter Math.tanh 4131 43553682dd47cbe3 109
+math interpreter StrictMath.sin 4131 1a8445b8f7f369ec -
+math interpreter StrictMath.cos 4131 725023c341ed3641 -
+math interpreter StrictMath.tan 4131 c210f10f2b9b4c84 -
+math interpreter StrictMath.acos 4131 7ee65b0fb88d91c9 -
+math interpreter StrictMath.atan2 5321 5aa66ebf6cadc830 -
+math interpreter StrictMath.log 4131 f262c8abdfd46208 -
+math interpreter StrictMath.pow 5321 96db977f577066f6 -
+math interpreter StrictMath.sqrt 4131 db79bf7ae6c54a41 -
+math c1 jvm 25+36-LTS amd64
+math c1 Math.sin 4131 3e8db9e51cba18c6 130
+math c1 Math.cos 4131 f943aa7da7f9c8b6 135
+math c1 Math.tan 4131 4ab08fb61303e63f 155
+math c1 Math.asin 4131 4e45ee335cac3771 0
+math c1 Math.acos 4131 7ee65b0fb88d91c9 0
+math c1 Math.atan 4131 3bcb3988ad722dff 0
+math c1 Math.atan2 5321 5aa66ebf6cadc830 0
+math c1 Math.exp 4131 3aa46cbe74959fb7 385
+math c1 Math.log 4131 d34bd14c03dabe6b 111
+math c1 Math.pow 5321 9662dd04c67780c1 394
+math c1 Math.sqrt 4131 db79bf7ae6c54a41 0
+math c1 Math.tanh 4131 43553682dd47cbe3 109
+math c1 StrictMath.sin 4131 1a8445b8f7f369ec -
+math c1 StrictMath.cos 4131 725023c341ed3641 -
+math c1 StrictMath.tan 4131 c210f10f2b9b4c84 -
+math c1 StrictMath.acos 4131 7ee65b0fb88d91c9 -
+math c1 StrictMath.atan2 5321 5aa66ebf6cadc830 -
+math c1 StrictMath.log 4131 f262c8abdfd46208 -
+math c1 StrictMath.pow 5321 96db977f577066f6 -
+math c1 StrictMath.sqrt 4131 db79bf7ae6c54a41 -
+math c2 jvm 25+36-LTS amd64
+math c2 Math.sin 4131 3e8db9e51cba18c6 130
+math c2 Math.cos 4131 f943aa7da7f9c8b6 135
+math c2 Math.tan 4131 4ab08fb61303e63f 155
+math c2 Math.asin 4131 4e45ee335cac3771 0
+math c2 Math.acos 4131 7ee65b0fb88d91c9 0
+math c2 Math.atan 4131 3bcb3988ad722dff 0
+math c2 Math.atan2 5321 5aa66ebf6cadc830 0
+math c2 Math.exp 4131 3aa46cbe74959fb7 385
+math c2 Math.log 4131 d34bd14c03dabe6b 111
+math c2 Math.pow 5321 9662dd04c67780c1 394
+math c2 Math.sqrt 4131 db79bf7ae6c54a41 0
+math c2 Math.tanh 4131 43553682dd47cbe3 109
+math c2 StrictMath.sin 4131 1a8445b8f7f369ec -
+math c2 StrictMath.cos 4131 725023c341ed3641 -
+math c2 StrictMath.tan 4131 c210f10f2b9b4c84 -
+math c2 StrictMath.acos 4131 7ee65b0fb88d91c9 -
+math c2 StrictMath.atan2 5321 5aa66ebf6cadc830 -
+math c2 StrictMath.log 4131 f262c8abdfd46208 -
+math c2 StrictMath.pow 5321 96db977f577066f6 -
+math c2 StrictMath.sqrt 4131 db79bf7ae6c54a41 -

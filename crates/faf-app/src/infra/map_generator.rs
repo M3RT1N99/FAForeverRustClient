@@ -1740,6 +1740,12 @@ fn generator_heap_mib(map_size: Option<u32>, total_memory: Option<u64>) -> u64 {
     (size * size * 3 / 1024).max(FLOOR).min(ceiling)
 }
 
+/// The heap a generator in the Android app gets on this device for a map of `map_size`
+/// ([`generator_heap_mib`]), for the map check to name.
+pub fn android_heap_mib(map_size: Option<u32>) -> u64 {
+    generator_heap_mib(map_size, total_memory())
+}
+
 /// The size of the map a generator run makes, where its arguments say: the size in the
 /// name it reproduces, or `--map-size`'s.
 fn map_size_of(args: &[String]) -> Option<u32> {

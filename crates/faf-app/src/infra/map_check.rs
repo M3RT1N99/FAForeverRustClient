@@ -23,10 +23,14 @@ use crate::ports::{GeneratorUpdate, MapGeneratorPort};
 pub struct CorpusMap {
     pub name: String,
     pub files: BTreeMap<String, String>,
+    /// It has civilians, whose bases the generator places in a race of two of its
+    /// steps (`android_jvm_options` in [`crate::infra::map_generator`]).
+    pub civilians: bool,
 }
 
-/// The corpus: a map's name on a line of its own, then each of its files as
-/// `  <sha256>  <path>`. Lines starting with `#` say what it is.
+/// The corpus: a map's name on a line of its own, `civilians` after it for a map that
+/// has them, then each of its files as `  <sha256>  <path>`. Lines starting with `#` say
+/// what it is.
 pub fn parse_corpus(text: &str) -> Result<Vec<CorpusMap>, String> {
     let mut maps: Vec<CorpusMap> = Vec::new();
     for line in text
@@ -43,9 +47,17 @@ pub fn parse_corpus(text: &str) -> Result<Vec<CorpusMap>, String> {
             map.files
                 .insert(path.to_string(), sha256.to_ascii_lowercase());
         } else {
+            let (name, civilians) = match line.split_once(' ') {
+                None => (line, false),
+                Some((name, "civilians")) => (name, true),
+                Some(_) => {
+                    return Err(format!("the corpus has a map line of another form: {line}"))
+                }
+            };
             maps.push(CorpusMap {
-                name: line.to_string(),
+                name: name.to_string(),
                 files: BTreeMap::new(),
+                civilians,
             });
         }
     }
@@ -180,6 +192,62 @@ pub fn failed(map: &CorpusMap, verdict: Verdict, seconds: f64) -> MapResult {
     }
 }
 
+/// The CPUs a list of the kernel's names, such as `0-3,6-7`
+/// (`/sys/devices/system/cpu/online`).
+pub fn cpu_count(list: &str) -> Option<usize> {
+    list.trim().split(',').try_fold(0, |count, range| {
+        let (first, last) = range.split_once('-').unwrap_or((range, range));
+        let (first, last): (usize, usize) = (first.parse().ok()?, last.parse().ok()?);
+        Some(count + last.checked_sub(first)? + 1)
+    })
+}
+
+/// The lines of the probe of a Java runtime's arithmetic (scripts/android-java/
+/// MathProbe.java), each with `SAME` or `DIFFERS` against `desktop`'s line of its tier
+/// and function; its `jvm` lines, and those that are none, as they are.
+pub fn compare_math(lines: &[String], desktop: &str) -> Vec<String> {
+    // "math <tier> <Class.function>" to the rest of its line.
+    let key = |line: &str| -> Option<(String, String)> {
+        let mut words = line.splitn(4, ' ');
+        let (math, tier, function, rest) =
+            (words.next()?, words.next()?, words.next()?, words.next()?);
+        (math == "math" && function.contains('.'))
+            .then(|| (format!("{tier} {function}"), rest.to_string()))
+    };
+    let desktop: BTreeMap<String, String> = desktop.lines().filter_map(key).collect();
+    lines
+        .iter()
+        .map(|line| match key(line) {
+            Some((name, rest)) => match desktop.get(&name) {
+                Some(theirs) if *theirs == rest => format!("{line} SAME"),
+                Some(theirs) => format!("{line} DIFFERS (the desktop's: {theirs})"),
+                None => format!("{line} (the desktop has no line for it)"),
+            },
+            None => line.clone(),
+        })
+        .collect()
+}
+
+/// The SHA-256 of a file, as lowercase hex. Blocking: it reads the file.
+pub fn file_sha256(path: &Path) -> Result<String, String> {
+    sha256_of(path, &mut vec![0; 1 << 16])
+}
+
+fn sha256_of(path: &Path, buffer: &mut [u8]) -> Result<String, String> {
+    let mut file =
+        File::open(path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let mut hasher = Sha256::new();
+    loop {
+        let read = file
+            .read(buffer)
+            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        if read == 0 {
+            return Ok(format!("{:x}", hasher.finalize()));
+        }
+        hasher.update(&buffer[..read]);
+    }
+}
+
 /// The SHA-256 of each file below `folder`, by its path there with `/` between folders.
 fn hash_folder(folder: &Path) -> Result<BTreeMap<String, String>, String> {
     let mut found = BTreeMap::new();
@@ -196,18 +264,7 @@ fn hash_folder(folder: &Path) -> Result<BTreeMap<String, String>, String> {
                 pending.push(path);
                 continue;
             }
-            let mut file = File::open(&path)
-                .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-            let mut hasher = Sha256::new();
-            loop {
-                let read = file
-                    .read(&mut buffer)
-                    .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-                if read == 0 {
-                    break;
-                }
-                hasher.update(&buffer[..read]);
-            }
+            let sha256 = sha256_of(&path, &mut buffer)?;
             let relative = path
                 .strip_prefix(folder)
                 .map_err(|_| "a file outside the map's folder".to_string())?
@@ -215,7 +272,7 @@ fn hash_folder(folder: &Path) -> Result<BTreeMap<String, String>, String> {
                 .map(|component| component.as_os_str().to_string_lossy())
                 .collect::<Vec<_>>()
                 .join("/");
-            found.insert(relative, format!("{:x}", hasher.finalize()));
+            found.insert(relative, sha256);
         }
     }
     Ok(found)
@@ -277,13 +334,14 @@ pub fn report(header: &str, results: &[MapResult], total: usize) -> String {
     text
 }
 
-/// Zip the report, the device's SHA-256 of each map it made (`device/<map>.sha256`, as
-/// the corpus lists them) and `extra` into `out_dir` as `<stem>.zip`.
+/// Zip the report, the device's SHA-256 of each map each pass made
+/// (`device/<pass>/<map>.sha256`, as the corpus lists them, and `<map>-2.sha256` on for a
+/// map the pass made again) and `extra` into `out_dir` as `<stem>.zip`.
 pub fn export(
     out_dir: &Path,
     stem: &str,
     report: &str,
-    results: &[MapResult],
+    passes: &[(&str, &[MapResult])],
     extra: &[(&str, Vec<u8>)],
 ) -> Result<PathBuf, String> {
     std::fs::create_dir_all(out_dir)
@@ -296,10 +354,19 @@ pub fn export(
         let options = zip::write::SimpleFileOptions::default();
         zip.start_file("results.txt", options)?;
         zip.write_all(report.as_bytes())?;
-        for result in results.iter().filter(|result| !result.device.is_empty()) {
-            zip.start_file(format!("device/{}.sha256", result.name), options)?;
-            for (file, sha256) in &result.device {
-                zip.write_all(format!("{sha256}  {file}\n").as_bytes())?;
+        for (pass, results) in passes {
+            let mut made: BTreeMap<&str, u32> = BTreeMap::new();
+            for result in results.iter().filter(|result| !result.device.is_empty()) {
+                let times = made.entry(&result.name).or_default();
+                *times += 1;
+                let name = match *times {
+                    1 => format!("device/{pass}/{}.sha256", result.name),
+                    n => format!("device/{pass}/{}-{n}.sha256", result.name),
+                };
+                zip.start_file(name, options)?;
+                for (file, sha256) in &result.device {
+                    zip.write_all(format!("{sha256}  {file}\n").as_bytes())?;
+                }
             }
         }
         for (name, bytes) in extra {
@@ -346,10 +413,18 @@ mod tests {
 
     #[test]
     fn the_corpus_names_each_map_and_its_files() {
-        let text = format!("# a\nmap_a\n  {SAME}  x.scmap\n  {SAME}  env/decals/map_normal.dds\nmap_b\n  {SAME}  y\n");
+        let text = format!("# a\nmap_a\n  {SAME}  x.scmap\n  {SAME}  env/decals/map_normal.dds\nmap_b civilians\n  {SAME}  y\n");
         let maps = parse_corpus(&text).unwrap();
         assert_eq!(maps.len(), 2);
         assert_eq!(maps[0].name, "map_a");
+        assert_eq!(
+            (maps[1].name.as_str(), maps[0].civilians, maps[1].civilians),
+            ("map_b", false, true)
+        );
+        assert!(
+            parse_corpus(&format!("map_a soldiers\n  {SAME}  x\n")).is_err(),
+            "a word after the name that means nothing"
+        );
         assert_eq!(
             maps[0]
                 .files
@@ -378,6 +453,85 @@ mod tests {
         assert!(maps
             .iter()
             .all(|map| faf_domain::protocol::map_generator::is_generated_map(&map.name)));
+        // Of every release: 1.20.1, 1.21.2 and 1.22.2.
+        let civilians: Vec<&str> = maps
+            .iter()
+            .filter(|map| map.civilians)
+            .map(|map| map.name.as_str())
+            .collect();
+        assert_eq!(civilians.len(), 12, "{civilians:?}");
+        for release in ["1.20.1", "1.21.2", "1.22.2"] {
+            assert!(
+                civilians.iter().any(|name| name.contains(release)),
+                "{release}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_kernel_cpu_list_counts_its_ranges() {
+        assert_eq!(cpu_count("0-7\n"), Some(8));
+        assert_eq!(cpu_count("0-3,6-7"), Some(6));
+        assert_eq!(cpu_count("0"), Some(1));
+        assert_eq!(cpu_count(""), None);
+        assert_eq!(cpu_count("3-1"), None);
+    }
+
+    #[test]
+    fn a_probe_line_is_compared_with_the_desktop_s_of_its_tier_and_function() {
+        let desktop = "# the desktop\nmath c2 jvm 25+36 amd64\nmath c2 Math.sin 4131 3e8db9e5 130\nmath c2 Math.cos 4131 f943aa7d 135\n";
+        let lines = [
+            "math c2 jvm 25.0.5.1 aarch64",
+            "math c2 Math.sin 4131 3e8db9e5 130",
+            "math c2 Math.cos 4131 0123abcd 2",
+            "math c2 Math.tan 4131 4ab08fb6 155",
+            "math c1: the probe took longer than 120 s",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            compare_math(&lines, desktop),
+            [
+                "math c2 jvm 25.0.5.1 aarch64",
+                "math c2 Math.sin 4131 3e8db9e5 130 SAME",
+                "math c2 Math.cos 4131 0123abcd 2 DIFFERS (the desktop's: 4131 f943aa7d 135)",
+                "math c2 Math.tan 4131 4ab08fb6 155 (the desktop has no line for it)",
+                "math c1: the probe took longer than 120 s",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_shipped_probe_lines_have_every_tier_and_function() {
+        let desktop = include_str!("../../../../src-tauri/src/android/map_check_math.txt");
+        let lines: Vec<&str> = desktop
+            .lines()
+            .filter(|line| line.starts_with("math ") && !line.contains(" jvm "))
+            .collect();
+        assert_eq!(lines.len(), 3 * 20, "{lines:?}");
+        for tier in ["interpreter", "c1", "c2"] {
+            let of_tier: Vec<&str> = lines
+                .iter()
+                .filter_map(|line| line.strip_prefix(&format!("math {tier} ")))
+                .collect();
+            assert_eq!(of_tier.len(), 20, "{tier}");
+            // The same results in every tier: the desktop's Java computes each function
+            // with the same code in all three.
+            let interpreter: Vec<&str> = lines
+                .iter()
+                .filter_map(|line| line.strip_prefix("math interpreter "))
+                .collect();
+            assert_eq!(of_tier, interpreter, "{tier}");
+        }
+    }
+
+    #[test]
+    fn a_file_s_sha256_is_its_content_s() {
+        let folder = folder_with(&[("a.scmap", b"map")]);
+        assert_eq!(
+            file_sha256(&folder.path().join("a.scmap")).unwrap(),
+            sha(b"map")
+        );
+        assert!(file_sha256(&folder.path().join("none")).is_err());
     }
 
     #[test]
@@ -451,13 +605,18 @@ mod tests {
             compare(&map, folder.path(), 1.0),
             failed(&map, Verdict::Memory(OUT_OF_MEMORY_REASON.to_string()), 3.0),
         ];
+        // A pass that makes the same map twice lists it twice.
+        let again = vec![
+            compare(&map, folder.path(), 1.0),
+            compare(&map, folder.path(), 1.1),
+        ];
         let text = report("check", &results, 2);
         let out = tempfile::tempdir().unwrap();
         let path = export(
             out.path(),
             "map-check",
             &text,
-            &results,
+            &[("corpus", &results), ("load", &again)],
             &[("runtime.txt", b"25".to_vec())],
         )
         .unwrap();
@@ -469,13 +628,15 @@ mod tests {
         assert_eq!(
             names,
             [
-                "device/neroxis_map_generator_1.22.2_aaaaaaaaaaaaw_aicae.sha256",
+                "device/corpus/neroxis_map_generator_1.22.2_aaaaaaaaaaaaw_aicae.sha256",
+                "device/load/neroxis_map_generator_1.22.2_aaaaaaaaaaaaw_aicae-2.sha256",
+                "device/load/neroxis_map_generator_1.22.2_aaaaaaaaaaaaw_aicae.sha256",
                 "results.txt",
                 "runtime.txt"
             ]
         );
         let mut listed = String::new();
-        zip.by_name("device/neroxis_map_generator_1.22.2_aaaaaaaaaaaaw_aicae.sha256")
+        zip.by_name("device/corpus/neroxis_map_generator_1.22.2_aaaaaaaaaaaaw_aicae.sha256")
             .unwrap()
             .read_to_string(&mut listed)
             .unwrap();

@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.view.WindowManager
 import androidx.core.content.FileProvider
 import androidx.core.os.BundleCompat
 import app.tauri.annotation.Command
@@ -29,6 +30,11 @@ class ShareArgs {
   var gameLogs: Boolean = true
 }
 
+@InvokeArg
+class KeepScreenOnArgs {
+  var on: Boolean = false
+}
+
 // The client's logs leave Android through the share sheet, and a problem
 // report says which device wrote them (src-tauri/src/android.rs).
 @TauriPlugin
@@ -43,6 +49,41 @@ class DiagnosticsPlugin(private val activity: Activity) : Plugin(activity) {
     device.put("manufacturer", Build.MANUFACTURER)
     device.put("model", Build.MODEL)
     invoke.resolve(device)
+  }
+
+  // For a map generator test build's check (src-tauri/src/android/map_check.rs):
+  // the device's chip and ABIs, and how hot Android says it runs now (API 29).
+  // Nothing about the player.
+  @Command
+  fun mapCheckDevice(invoke: Invoke) {
+    val device = JSObject()
+    device.put("hardware", Build.HARDWARE)
+    device.put("board", Build.BOARD)
+    device.put("abis", Build.SUPPORTED_ABIS.joinToString(" "))
+    if (Build.VERSION.SDK_INT >= 31) {
+      device.put("socManufacturer", Build.SOC_MANUFACTURER)
+      device.put("socModel", Build.SOC_MODEL)
+    }
+    if (Build.VERSION.SDK_INT >= 29) {
+      val power = activity.getSystemService(PowerManager::class.java)
+      device.put("thermalStatus", power.currentThermalStatus)
+    }
+    invoke.resolve(device)
+  }
+
+  // The screen stays on while a map generator test build's check runs: with the
+  // screen off, the phone may sleep and Android hold the app's work back.
+  @Command
+  fun keepScreenOn(invoke: Invoke) {
+    val args = invoke.parseArgs(KeepScreenOnArgs::class.java)
+    activity.runOnUiThread {
+      if (args.on) {
+        activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      } else {
+        activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      }
+      invoke.resolve()
+    }
   }
 
   // What Android may hold against the client in the back, where a phone run

@@ -73,9 +73,40 @@ fn main() {
         && env::var_os("NEROXIS_ANDROID_RUNTIMES").is_some_and(|folder| !folder.is_empty())
     {
         println!("cargo:rustc-cfg=map_check_build");
+        math_probe();
     }
 
     tauri_build::build();
+}
+
+/// The check's probe of the Java runtime's arithmetic (scripts/android-java/MathProbe.java),
+/// compiled into OUT_DIR, where the check includes it: it writes it out and runs it on the
+/// runtime the APK packs.
+fn math_probe() {
+    let source = std::path::Path::new("../scripts/android-java/MathProbe.java");
+    println!("cargo:rerun-if-changed={}", source.display());
+    println!("cargo:rerun-if-env-changed=JAVA_HOME");
+    let javac = format!("javac{}", env::consts::EXE_SUFFIX);
+    let javac = env::var_os("JAVA_HOME")
+        .map(|home| std::path::PathBuf::from(home).join("bin").join(&javac))
+        .unwrap_or_else(|| javac.into());
+    let out = env::var_os("OUT_DIR").expect("cargo sets OUT_DIR");
+    let status = std::process::Command::new(&javac)
+        .args(["--release", "17", "-d"])
+        .arg(&out)
+        .arg(source)
+        .status()
+        .unwrap_or_else(|error| {
+            panic!(
+                "the map check's probe needs javac ({}): {error}",
+                javac.display()
+            )
+        });
+    assert!(
+        status.success(),
+        "javac could not compile {}",
+        source.display()
+    );
 }
 
 /// What `git args` prints, trimmed, when it succeeds and prints anything.
