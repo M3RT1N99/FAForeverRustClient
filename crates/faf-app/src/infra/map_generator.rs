@@ -217,6 +217,10 @@ pub struct MapGeneratorConfig {
     /// the same reason the Java client reads it from `application.yml`: FAF can
     /// move the window without a client release.
     pub version_policy: VersionPolicy,
+    /// In the Android app, the JVM's processor count and its virtual threads'
+    /// parallelism pinned at eight ([`android_jvm_options`]). Off only for the map
+    /// check's pass that makes maps with the device's own count.
+    pub pin_android_processors: bool,
 }
 
 impl MapGeneratorConfig {
@@ -242,6 +246,7 @@ impl MapGeneratorConfig {
             generator_dir: None,
             maps_dir: None,
             version_policy: version_policy_from_env(),
+            pin_android_processors: true,
         }
     }
 
@@ -645,6 +650,24 @@ impl NeroxisMapGenerator {
     /// made: the Java runtime Settings or the computer has, or in the Android app the one
     /// the app packs, which the first use unpacks ([`crate::infra::android_java`]).
     async fn java_command(&self, jar: &Path, map_size: Option<u32>) -> Result<Command, String> {
+        let mut command = self.java().await?;
+        if cfg!(target_os = "android") {
+            command.args(android_jvm_options(
+                jar,
+                map_size,
+                total_memory(),
+                self.config.pin_android_processors,
+            ));
+        } else {
+            command.args(jvm_options(jar));
+        }
+        Ok(command)
+    }
+
+    /// The JVM the generator runs on, with none of the generator's options: in the
+    /// Android app the runtime it packs, unpacked as for a map. The Android map check
+    /// runs its probe of the runtime's own arithmetic with it.
+    pub async fn java(&self) -> Result<Command, String> {
         if cfg!(target_os = "android") {
             let java_dir = self.config.generator_dir().join("java");
             let java =
@@ -652,16 +675,20 @@ impl NeroxisMapGenerator {
                     .await
                     .map_err(|_| "unpacking the Java runtime stopped".to_string())??;
             let mut command = Command::new(&java.launcher);
-            command.envs(java.environment()).args(android_jvm_options(
-                jar,
-                map_size,
-                total_memory(),
-            ));
+            command.envs(java.environment());
             return Ok(command);
         }
-        let mut command = Command::new(self.config.java_path());
-        command.args(jvm_options(jar));
-        Ok(command)
+        Ok(Command::new(self.config.java_path()))
+    }
+
+    /// The generator JAR of `version`, downloaded as a map of it would have it if it is
+    /// not here yet. For the Android map check, which checks the JARs it makes maps with.
+    pub async fn fetch_jar(&self, version: &str) -> Result<PathBuf, String> {
+        let version = GeneratorVersion::parse(version)
+            .ok_or_else(|| format!("{version} is no generator version"))?;
+        // Nobody reads the download's progress: ensure_jar drops what does not fit.
+        let (progress, _updates) = mpsc::channel(1);
+        self.ensure_jar(version, &progress).await
     }
 
     /// Run the generator and collect the map names it reports.
@@ -1655,12 +1682,13 @@ fn class_archive_options(jar: &Path) -> Vec<std::ffi::OsString> {
 
 /// The JVM's options in the Android app, which packs the runtime the generator runs on.
 ///
-/// - The processor count and the virtual threads' parallelism pinned at 8. The generator
-///   (1.20 to 1.22 at least) places props and units at once, and both copy one mask, a
-///   copy that splits the mask's random generator: which copy comes first picks the
-///   generator the civilian bases are placed with. Every count from three to twenty
-///   gave the same maps, but with one or two, as a phone may leave a process, the bases
-///   moved. Eight, as a desktop of eight cores runs it.
+/// - The processor count and the virtual threads' parallelism pinned at 8, unless
+///   `pin_processors` is off. The generator (1.20 to 1.22 at least) places props and
+///   units at once, and both copy one mask, a copy that splits the mask's random
+///   generator: which copy comes first picks the generator the civilian bases are placed
+///   with. Every count from three to twenty gave the same maps, but with one or two, as
+///   a phone may leave a process, the bases moved. Eight, as a desktop of eight cores
+///   runs it.
 /// - The serial collector: the generator is the only job then, and the parallel one's
 ///   threads would compete with it for a phone's few fast cores.
 /// - The heap for the map's size ([`generator_heap_mib`]), and the JVM's end at its
@@ -1672,13 +1700,18 @@ fn android_jvm_options(
     jar: &Path,
     map_size: Option<u32>,
     total_memory: Option<u64>,
+    pin_processors: bool,
 ) -> Vec<std::ffi::OsString> {
     let mut options = class_archive_options(jar);
+    if pin_processors {
+        options.extend([
+            "-XX:ActiveProcessorCount=8".into(),
+            "-Djdk.virtualThreadScheduler.parallelism=8".into(),
+        ]);
+    }
     let mut temporary = std::ffi::OsString::from("-Djava.io.tmpdir=");
     temporary.push(std::env::temp_dir());
     options.extend([
-        "-XX:ActiveProcessorCount=8".into(),
-        "-Djdk.virtualThreadScheduler.parallelism=8".into(),
         "-XX:+UseSerialGC".into(),
         format!("-Xmx{}m", generator_heap_mib(map_size, total_memory)).into(),
         "-XX:+ExitOnOutOfMemoryError".into(),
@@ -2432,6 +2465,7 @@ mod tests {
             generator_dir: Some(dir.join("generators")),
             maps_dir: Some(dir.join("maps")),
             version_policy: VersionPolicy::default(),
+            pin_android_processors: true,
         }
     }
 
@@ -3028,12 +3062,27 @@ mod tests {
 
     #[test]
     fn a_phone_s_jvm_pins_the_processors_and_its_heap() {
-        let options =
-            android_jvm_options(Path::new("/gen/MapGenerator_1.22.2.jar"), Some(512), None);
-        let options: Vec<String> = options
-            .iter()
-            .map(|o| o.to_string_lossy().into_owned())
-            .collect();
+        let jar = Path::new("/gen/MapGenerator_1.22.2.jar");
+        let strings = |options: Vec<std::ffi::OsString>| -> Vec<String> {
+            options
+                .iter()
+                .map(|o| o.to_string_lossy().into_owned())
+                .collect()
+        };
+        let options = strings(android_jvm_options(jar, Some(512), None, true));
+        // Unpinned, the same options but the two that pin the processors.
+        let unpinned = strings(android_jvm_options(jar, Some(512), None, false));
+        let pins = [
+            "-XX:ActiveProcessorCount=8",
+            "-Djdk.virtualThreadScheduler.parallelism=8",
+        ];
+        assert_eq!(
+            options
+                .iter()
+                .filter(|o| !pins.contains(&o.as_str()))
+                .collect::<Vec<_>>(),
+            unpinned.iter().collect::<Vec<_>>()
+        );
         for expected in [
             "-XX:ActiveProcessorCount=8",
             "-Djdk.virtualThreadScheduler.parallelism=8",
