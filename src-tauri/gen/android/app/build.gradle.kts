@@ -177,6 +177,10 @@ abstract class PrepareNeroxisJava : DefaultTask() {
     @get:OutputDirectory
     abstract val assetsDirectory: DirectoryProperty
 
+    // What it packed, for the licence notice.
+    @get:OutputFile
+    abstract val shipped: RegularFileProperty
+
     @get:Inject
     abstract val execOperations: ExecOperations
 
@@ -195,6 +199,7 @@ abstract class PrepareNeroxisJava : DefaultTask() {
                     "--jni-libs", jniLibsDirectory.get().asFile.path,
                     "--assets", assetsDirectory.get().asFile.path,
                     "--ndk", ndk.get().asFile.path,
+                    "--shipped", shipped.get().asFile.path,
                 ) + abis.get().flatMap { listOf("--abi", it) },
             )
         }
@@ -295,6 +300,11 @@ abstract class GenerateNotice : DefaultTask() {
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val fafUid: RegularFileProperty
 
+    // What PrepareNeroxisJava packed.
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val neroxisJava: RegularFileProperty
+
     @get:Input
     abstract val release: Property<Boolean>
 
@@ -323,6 +333,7 @@ abstract class GenerateNotice : DefaultTask() {
                 listOf(
                     "node", "scripts/android-notices.mjs", "--out", notice.path,
                     "--android-libraries", libraries.get().asFile.path, "--faf-uid", fafUid.get().asFile.path,
+                    "--neroxis-java", neroxisJava.get().asFile.path,
                 ) +
                     rustTargets.get().flatMap { listOf("--rust-target", it) } +
                     (if (release.get()) listOf("--release") else emptyList()),
@@ -361,6 +372,7 @@ androidComponents {
             abis.set(abiList)
             repository.set(rootProject.layout.projectDirectory.dir("../../.."))
             ndk.set(androidComponents.sdkComponents.ndkDirectory)
+            shipped.set(layout.buildDirectory.file("neroxis-java/${variant.name}/shipped.json"))
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(prepareNeroxisJava, PrepareNeroxisJava::jniLibsDirectory)
         variant.sources.assets?.addGeneratedSourceDirectory(prepareNeroxisJava, PrepareNeroxisJava::assetsDirectory)
@@ -383,6 +395,7 @@ androidComponents {
             libraries.set(collect.flatMap { it.output })
             rustTargets.set(rustTargetTriples)
             fafUid.set(prepareFafUid.flatMap { it.shipped })
+            neroxisJava.set(prepareNeroxisJava.flatMap { it.shipped })
             release.set(variant.buildType == "release")
             repository.set(rootProject.layout.projectDirectory.dir("../../.."))
             // After cargo has built the library and fetched its crates, so that cargo metadata

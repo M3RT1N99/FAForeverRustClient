@@ -2,8 +2,9 @@
 // (src-tauri/gen/android/app/build.gradle.kts) runs this for every APK, on what that
 // build compiled, so the notice cannot drift from the app: section 1 is the client's
 // own licence, 2 the Rust crates in its native library, 3 the npm packages in its page,
-// 4 the Android libraries on its classpath and 5, when the APK ships it, faf-uid
-// (scripts/ensure-faf-uid-android.mjs). Each distinct text is printed once, after the
+// 4 the Android libraries on its classpath, then, when the APK ships them, faf-uid
+// (scripts/ensure-faf-uid-android.mjs) and the map generator's Java runtime
+// (scripts/ensure-neroxis-android.mjs). Each distinct text is printed once, after the
 // list of the packages it covers.
 //
 // A package that ships no licence text of its own fails the build, unless
@@ -267,6 +268,26 @@ function shippedFafUid(path) {
   return shipped.abis.length > 0 ? { ...shipped, text: fafUidLicence() } : null;
 }
 
+// What scripts/ensure-neroxis-android.mjs packed into the APK, or null for nothing: the
+// map generator's Java runtime, which test builds pack, with every file of its legal/ and
+// its SOURCE.txt, which names what it was built from.
+function shippedNeroxisJava(path) {
+  if (!path) return null;
+  const shipped = JSON.parse(readFileSync(path, "utf8"));
+  if (shipped.abis.length === 0) return null;
+  const filesBelow = (directory) => readdirSync(directory).sort(byText).flatMap((name) => {
+    const file = join(directory, name);
+    return statSync(file).isDirectory() ? filesBelow(file) : [file];
+  });
+  const texts = filesBelow(join(shipped.runtime, "legal"))
+    .map((file) => ({ file: relative(shipped.runtime, file).split(sep).join("/"), text: readText(file) }));
+  if (!texts.some(({ file, text }) => file === "legal/java.base/LICENSE" && text.includes("GNU General Public License"))) {
+    throw new NoticeError(`${shipped.runtime} has no legal/java.base/LICENSE with OpenJDK's licence, which the notice needs.`);
+  }
+  const source = join(shipped.runtime, "SOURCE.txt");
+  return { ...shipped, texts, source: existsSync(source) ? readText(source) : null };
+}
+
 const label = (pkg) => `${pkg.name} ${pkg.version}${pkg.licence ? ` (${pkg.licence})` : ""}`;
 
 // Each distinct text once, after the packages it covers, the most shared first. Texts
@@ -296,8 +317,10 @@ const isInside = (path, directory) => {
   return fromDirectory === "" || (!fromDirectory.startsWith("..") && !isAbsolute(fromDirectory));
 };
 
-function generateNotice({ librariesPath, rustTargets, release, fafUidPath }) {
+function generateNotice({ librariesPath, rustTargets, release, fafUidPath, neroxisJavaPath }) {
   const fafUid = shippedFafUid(fafUidPath);
+  const java = shippedNeroxisJava(neroxisJavaPath);
+  const javaSection = fafUid ? 6 : 5;
   const crates = rustCrates(rustTargets);
   const page = pagePackages(release);
   const android = androidLibraries(librariesPath);
@@ -337,6 +360,7 @@ function generateNotice({ librariesPath, rustTargets, release, fafUidPath }) {
     `3. npm packages in the page (${page.unlisted ? "not listed in this build" : page.packages.length})`,
     `4. Android libraries (${android.libraries.length})`,
     ...(fafUid ? ["5. faf-uid"] : []),
+    ...(java ? [`${javaSection}. The map generator's Java runtime`] : []),
     "",
     section(1, "The FAForever Client", "The client's own code, its Rust crates and its page, and the third-party material it includes.", [
       readText(join(root, "LICENSE")),
@@ -361,6 +385,12 @@ function generateNotice({ librariesPath, rustTargets, release, fafUidPath }) {
       ? `The program the app runs to sign in to FAF's lobby: FAF's faf-uid ${fafUid.version} for ${fafUid.abis.join(", ")}, from https://github.com/FAForever/uid/releases/tag/${fafUid.version}, whose source is at https://github.com/FAForever/uid/tree/${fafUid.version}. It comes under the GNU General Public License, version 3.`
       : `A faf-uid for ${fafUid.abis.join(", ")} built for testing, not FAF's official build, which this test build of the app never runs to sign in to FAF's lobby. faf-uid's source is at https://github.com/FAForever/uid. It comes under the GNU General Public License, version 3.`,
       [LINE, "faf-uid: LICENSE", LINE, "", fafUid.text, ""].join("\n"))] : []),
+    ...(java ? [section(javaSection, "The map generator's Java runtime",
+      `This test build packs the Java runtime the map generator runs on, OpenJDK ${java.version}, for ${java.abis.join(", ")}. It comes under the GNU General Public License, version 2, with the Classpath Exception, and the code of others in it under the licences of its legal/ folder, below. ${java.source ? "Its SOURCE.txt, first, names the source it was built from, the patches and the tools, each with its checksum." : "It has no SOURCE.txt to name the source it was built from."}`,
+      [
+        ...(java.source ? [LINE, "SOURCE.txt", LINE, "", java.source, ""] : []),
+        textBlocks([{ name: "OpenJDK", version: java.version, licence: "GPL-2.0 WITH Classpath-exception-2.0", texts: java.texts }]),
+      ].join("\n"))] : []),
   ].join("\n");
   return { notice, counts: { crates: crates.length, npm: page.unlisted ? null : page.packages.length, android: android.libraries.length } };
 }
@@ -415,6 +445,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
       out: { type: "string" },
       "android-libraries": { type: "string" },
       "faf-uid": { type: "string" },
+      "neroxis-java": { type: "string" },
       "rust-target": { type: "string", multiple: true },
       release: { type: "boolean", default: false },
       check: { type: "boolean", default: false },
@@ -432,7 +463,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     }
   }
   if (!values.out || !values["android-libraries"]) {
-    console.error("Usage: node scripts/android-notices.mjs --out <NOTICE.txt> --android-libraries <json> [--faf-uid <json>] [--rust-target <triple>]... [--release]");
+    console.error("Usage: node scripts/android-notices.mjs --out <NOTICE.txt> --android-libraries <json> [--faf-uid <json>] [--neroxis-java <json>] [--rust-target <triple>]... [--release]");
     console.error("   or: node scripts/android-notices.mjs --check [--rust-target <triple>]...");
     process.exit(2);
   }
@@ -442,6 +473,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
       rustTargets: values["rust-target"] ?? ["aarch64-linux-android"],
       release: values.release,
       fafUidPath: values["faf-uid"],
+      neroxisJavaPath: values["neroxis-java"],
     });
     mkdirSync(dirname(values.out), { recursive: true });
     writeFileSync(values.out, notice);

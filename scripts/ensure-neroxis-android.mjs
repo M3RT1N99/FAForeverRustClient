@@ -12,7 +12,10 @@
 // - assets/neroxis-java/<abi>/, the runtime's files without bin/ (no program runs from the
 //   app's files) and lib/ct.sym (the compiler's), and runtime.sha256 beside them: each file's
 //   SHA-256, size and path, which the client checks the files it unpacks against.
-// Without it, it packs nothing, and the client generates no maps on Android.
+// It writes what it packed to --shipped, for the licence notice (scripts/android-notices.mjs):
+// the ABIs, the runtime's version and one packed copy of it, whose legal/ and SOURCE.txt the
+// notice carries. Without NEROXIS_ANDROID_RUNTIMES, it packs nothing, and the client generates
+// no maps on Android.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -35,7 +38,7 @@ const LEFT_OUT = new Set(["bin", join("lib", "ct.sym")]);
 
 const say = (message) => console.log(`[neroxis-java] ${message}`);
 
-function prepare({ jniLibs, assets, ndk, abis }) {
+function prepare({ jniLibs, assets, ndk, abis, shipped }) {
   // What an earlier build packed for an ABI that now has none.
   for (const directory of [jniLibs, assets]) {
     rmSync(directory, { recursive: true, force: true });
@@ -44,8 +47,11 @@ function prepare({ jniLibs, assets, ndk, abis }) {
   const runtimes = process.env.NEROXIS_ANDROID_RUNTIMES || "";
   if (!runtimes) {
     say("NEROXIS_ANDROID_RUNTIMES is not set: the APK ships no Java runtime, and the client generates no maps.");
+    writeFileSync(shipped, JSON.stringify({ abis: [] }));
     return;
   }
+  const packedAbis = [];
+  let packedVersion = null;
   const prebuilt = join(ndk, "toolchains", "llvm", "prebuilt", hostTag());
   for (const abi of abis) {
     const known = ABIS[abi];
@@ -80,7 +86,12 @@ function prepare({ jniLibs, assets, ndk, abis }) {
     lines.sort((a, b) => (a.split(" ")[2] < b.split(" ")[2] ? -1 : 1));
     writeFileSync(join(packed, "runtime.sha256"), `${lines.join("\n")}\n`);
     say(`packed ${lines.length} files for ${abi}`);
+    packedAbis.push(abi);
+    packedVersion = version;
   }
+  // Every ABI's runtime is built from the same source, so the notice needs one's legal/.
+  const runtime = packedAbis.length > 0 ? join(assets, "neroxis-java", packedAbis[0]) : null;
+  writeFileSync(shipped, JSON.stringify({ abis: packedAbis, version: packedVersion, runtime }));
 }
 
 // Whether a library of the runtime names the NDK's C++ library among those it needs.
@@ -132,14 +143,15 @@ const { values } = parseArgs({
     assets: { type: "string" },
     ndk: { type: "string" },
     abi: { type: "string", multiple: true },
+    shipped: { type: "string" },
   },
 });
-if (!values["jni-libs"] || !values.assets || !values.ndk || !values.abi) {
-  console.error("Usage: node scripts/ensure-neroxis-android.mjs --jni-libs <dir> --assets <dir> --ndk <dir> --abi <abi>...");
+if (!values["jni-libs"] || !values.assets || !values.ndk || !values.abi || !values.shipped) {
+  console.error("Usage: node scripts/ensure-neroxis-android.mjs --jni-libs <dir> --assets <dir> --ndk <dir> --shipped <json> --abi <abi>...");
   process.exit(2);
 }
 try {
-  prepare({ jniLibs: values["jni-libs"], assets: values.assets, ndk: values.ndk, abis: values.abi });
+  prepare({ jniLibs: values["jni-libs"], assets: values.assets, ndk: values.ndk, abis: values.abi, shipped: values.shipped });
 } catch (error) {
   console.error(`[neroxis-java] ${error.message}`);
   process.exit(1);
