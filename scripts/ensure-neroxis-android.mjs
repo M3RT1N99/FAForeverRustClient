@@ -7,7 +7,8 @@
 // - <abi>/libneroxis_java.so, the runtime's `java` command, built here with the NDK from
 //   src/main/cpp/neroxis_java.c: Android runs an app's own programs only from its native
 //   library folder, and the runtime is unpacked into the app's files, where none runs;
-// - <abi>/libc++_shared.so, the NDK's C++ library, which every library of the runtime needs;
+// - <abi>/libc++_shared.so, the NDK's C++ library, where a library of the runtime needs it:
+//   one built with the NDK's defaults does, the JDK's own build (build-runtime.sh) none;
 // - assets/neroxis-java/<abi>/, the runtime's files without bin/ (no program runs from the
 //   app's files) and lib/ct.sym (the compiler's), and runtime.sha256 beside them: each file's
 //   SHA-256, size and path, which the client checks the files it unpacks against.
@@ -63,7 +64,9 @@ function prepare({ jniLibs, assets, ndk, abis }) {
       `--target=${known.target}${API_LEVEL}`, "-O2", "-fPIE", "-pie", "-Wall", "-Wextra", "-Werror",
       "-o", join(libraries, "libneroxis_java.so"), LAUNCHER, "-ldl",
     ], { stdio: "inherit" });
-    copyFileSync(join(prebuilt, "sysroot", "usr", "lib", known.libraries, "libc++_shared.so"), join(libraries, "libc++_shared.so"));
+    if (needsSharedCxx(prebuilt, runtime)) {
+      copyFileSync(join(prebuilt, "sysroot", "usr", "lib", known.libraries, "libc++_shared.so"), join(libraries, "libc++_shared.so"));
+    }
 
     const packed = join(assets, "neroxis-java", abi);
     const lines = [];
@@ -78,6 +81,14 @@ function prepare({ jniLibs, assets, ndk, abis }) {
     writeFileSync(join(packed, "runtime.sha256"), `${lines.join("\n")}\n`);
     say(`packed ${lines.length} files for ${abi}`);
   }
+}
+
+// Whether a library of the runtime names the NDK's C++ library among those it needs.
+function needsSharedCxx(prebuilt, runtime) {
+  const readelf = join(prebuilt, "bin", process.platform === "win32" ? "llvm-readelf.exe" : "llvm-readelf");
+  return filesOf(runtime).some(
+    (file) => file.endsWith(".so") && execFileSync(readelf, ["--dynamic", file], { encoding: "utf8" }).includes("[libc++_shared.so]"),
+  );
 }
 
 // The NDK's folder of prebuilt tools for this computer.

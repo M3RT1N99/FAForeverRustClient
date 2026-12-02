@@ -158,7 +158,8 @@ abstract class PrepareFafUid : DefaultTask() {
 
 // The map generator's Java runtime, for test builds only: scripts/ensure-neroxis-android.mjs packs
 // the one NEROXIS_ANDROID_RUNTIMES names as assets/neroxis-java/<abi>, with its `java`, which it
-// builds with the NDK as <abi>/libneroxis_java.so, and the NDK's libc++_shared.so beside it.
+// builds with the NDK as <abi>/libneroxis_java.so, and the NDK's libc++_shared.so beside it
+// where the runtime's libraries need it.
 // Without it, it packs nothing.
 abstract class PrepareNeroxisJava : DefaultTask() {
     @get:Input

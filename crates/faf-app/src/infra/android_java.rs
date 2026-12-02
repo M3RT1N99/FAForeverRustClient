@@ -35,9 +35,9 @@ pub(crate) struct AndroidJava {
     /// The unpacked runtime: the launcher's `JAVA_HOME`.
     pub(crate) home: PathBuf,
     /// The launcher's `LD_LIBRARY_PATH`: the runtime's `lib/server` and `lib`, and the
-    /// native library folder with the `libc++_shared.so` that every library of the
-    /// runtime needs. `lib/server` comes first: else the launcher's own code would set
-    /// it so and start the launcher again.
+    /// native library folder, where the build puts `libc++_shared.so` for a runtime
+    /// whose libraries need it. `lib/server` comes first: else the launcher's own code
+    /// would set it so and start the launcher again.
     pub(crate) library_path: OsString,
 }
 
