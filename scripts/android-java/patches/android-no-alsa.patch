@@ -1,0 +1,39 @@
+Android: no ALSA, so no libjsound
+
+Android has no ALSA, and the map generator plays no sound. configure does not look for
+ALSA when the target is Android, and make builds no libjsound for a Linux without it.
+
+From the FAF Rust client's scripts/android-java, under the license of the files it changes:
+GPL-2.0 with the Classpath Exception.
+
+--- a/make/autoconf/libraries.m4
++++ b/make/autoconf/libraries.m4
+@@ -80,6 +80,12 @@
+   else
+     NEEDS_LIB_ALSA=false
+   fi
++  # Android has no ALSA, and so no Java sound (make/modules/java.desktop/Lib.gmk)
++  case "$OPENJDK_TARGET_AUTOCONF_NAME" in
++    *-android*)
++      NEEDS_LIB_ALSA=false
++      ;;
++  esac
+ 
+   # Check if ffi is needed
+   if HOTSPOT_CHECK_JVM_VARIANT(zero) || test "x$ENABLE_FALLBACK_LINKER" = "xtrue"; then
+--- a/make/modules/java.desktop/Lib.gmk
++++ b/make/modules/java.desktop/Lib.gmk
+@@ -37,7 +37,12 @@
+ include lib/AwtLibraries.gmk
+ include lib/ClientLibraries.gmk
+ 
+-ifeq ($(call isTargetOs, aix), false)
++# Linux's sound is ALSA's, which Android does not have (make/autoconf/libraries.m4)
++ifeq ($(call isTargetOs, aix)$(call isTargetOs, linux)$(ALSA_LIBS), falsetrue)
++  LIBJSOUND_WITHOUT_ALSA := true
++endif
++
++ifeq ($(call isTargetOs, aix)$(LIBJSOUND_WITHOUT_ALSA), false)
+   ##############################################################################
+   # Build libjsound
+   ##############################################################################

@@ -1,0 +1,27 @@
+Headless Linux: libfontmanager links libawt_headless
+
+libfontmanager leaves AWTFreeFont and the other symbols of libawt_headless and
+libawt_xawt unresolved, for the one that is loaded to answer (JDK-8196516). Android's
+linker does not let it: libfontmanager fails to load with "cannot locate symbol
+AWTFreeFont" (Termux's patch 0014, which links libawt_xawt). A headless build has
+only libawt_headless, so it links that one.
+
+From the FAF Rust client's scripts/android-java, under the license of the files it changes:
+GPL-2.0 with the Classpath Exception.
+
+--- a/make/modules/java.desktop/lib/ClientLibraries.gmk
++++ b/make/modules/java.desktop/lib/ClientLibraries.gmk
+@@ -386,6 +386,13 @@
+ 
+ LIBFONTMANAGER_CFLAGS += $(X_CFLAGS) -DLE_STANDALONE -DHEADLESS
+ 
++# A headless build has only libawt_headless to answer for the symbols that
++# libfontmanager leaves to libawt_headless or libawt_xawt: link it, for the
++# linkers that load no library with symbols unresolved (Android's)
++ifeq ($(call isTargetOs, linux)+$(ENABLE_HEADLESS_ONLY), true+true)
++  LIBFONTMANAGER_JDK_LIBS += libawt_headless
++endif
++
+ # LDFLAGS clarification:
+ #   Filter relevant linker flags disallowing unresolved symbols as we cannot
+ #   build-time decide to which library to link against (libawt_headless or
