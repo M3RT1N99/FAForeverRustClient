@@ -611,16 +611,16 @@ impl GameAppLauncher {
             tracing::info!(%map, "FAF's game app takes no maps from the client: the start goes as it is");
             return Ok(());
         }
-        let needs: serde_json::Value = call(
-            &self.plugin,
-            "startNeeds",
-            crate::game_app::play_start(start.clone(), None),
-        )
-        .await
-        .map_err(|error| format!("could not ask FAF's game app what the start needs: {error}"))?;
+        let needs = self.start_needs(start).await?;
+        tracing::info!(%map, answer = %needs, "FAF's game app's start_needs");
         if crate::game_app::map_ready_from(needs)? {
             tracing::info!(%map, "FAF's game app has the generated map");
             return Ok(());
+        }
+        // What the game app says of its room, for the log: its begin claims it.
+        match call::<_, serde_json::Value>(&self.plugin, "room", ()).await {
+            Ok(room) => tracing::info!(answer = %room, "FAF's game app's room"),
+            Err(reason) => tracing::warn!(%reason, "could not ask FAF's game app for its room"),
         }
         let zip = self.maps.join(format!("{map}.zip"));
         let (from, to) = (folder.to_owned(), zip.clone());
@@ -634,15 +634,36 @@ impl GameAppLauncher {
             path: zip.to_string_lossy().into_owned(),
             size: i64::try_from(zipped.size).unwrap_or(i64::MAX),
             md5: zipped.md5,
+            proof: cfg!(map_check_build),
         };
         let handed: Result<serde_json::Value, String> =
             call(&self.plugin, "handOverFile", file).await;
         let _ = tokio::fs::remove_file(&zip).await;
-        crate::game_app::handed_from(
-            handed.map_err(|error| format!("could not hand the map to FAF's game app: {error}"))?,
-        )?;
-        tracing::info!(%map, bytes = zipped.size, "handed the generated map to FAF's game app");
+        let handed =
+            handed.map_err(|error| format!("could not hand the map to FAF's game app: {error}"))?;
+        tracing::info!(%map, bytes = zipped.size, answer = %handed, "FAF's game app's answer to the map");
+        crate::game_app::handed_from(handed)?;
+        // A commit that passed puts the map in the game app's vault: asked again,
+        // the start has it, else PLAY would only end in NO_MAP.
+        let after = self.start_needs(start).await?;
+        tracing::info!(%map, answer = %after, "FAF's game app's start_needs after the hand-over");
+        if !crate::game_app::map_ready_from(after)? {
+            return Err(
+                "FAF's game app took the map, but does not have it for the start".to_owned(),
+            );
+        }
         Ok(())
+    }
+
+    /// What the game app says `start` needs (contract 2's `start_needs`).
+    async fn start_needs(&self, start: &GameAppStart) -> Result<serde_json::Value, String> {
+        call(
+            &self.plugin,
+            "startNeeds",
+            crate::game_app::play_start(start.clone(), None),
+        )
+        .await
+        .map_err(|error| format!("could not ask FAF's game app what the start needs: {error}"))
     }
 
     async fn game_running(&self) -> bool {

@@ -184,6 +184,9 @@ pub(crate) struct FileArgs {
     pub(crate) path: String,
     pub(crate) size: i64,
     pub(crate) md5: String,
+    /// A test build's proof of the game app's side after the commit
+    /// (`GameAppPlugin.proofAfter`).
+    pub(crate) proof: bool,
 }
 
 /// What `GameAppPlugin.handOverFile` answered.

@@ -93,6 +93,9 @@ class FileArgs {
   var path: String = ""
   var size: Long = -1
   var md5: String = ""
+  // A test build's proof of the game app's side, after the commit: the
+  // commit once more, the drop of the part, and whether the part still opens.
+  var proof: Boolean = false
 }
 
 @TauriPlugin
@@ -236,6 +239,25 @@ class GameAppPlugin(private val activity: Activity) : Plugin(activity) {
     }.start()
   }
 
+  // The room the game app has for files (contract 2's room): the answer's
+  // keys, or `answered` false.
+  @Command
+  fun room(invoke: Invoke) {
+    Thread {
+      try {
+        val answer = activity.contentResolver
+          .call(Uri.parse("content://$STATUS_AUTHORITY"), "room", null, null)
+        invoke.resolve(jsonOf(answer))
+      } catch (refused: SecurityException) {
+        invoke.resolve(jsonOf(null))
+      } catch (unknown: IllegalArgumentException) {
+        invoke.resolve(jsonOf(null))
+      } catch (error: Exception) {
+        invoke.reject("could not ask the game app for its room: ${error.message}")
+      }
+    }.start()
+  }
+
   // Hand one file of contract 2 ("The files") to the game app: begin, write
   // it whole into the part the game app grants ("wt"), commit. A part the
   // commit finds CORRUPT is written once more, and an entry it finds with no
@@ -278,7 +300,13 @@ class GameAppPlugin(private val activity: Activity) : Plugin(activity) {
       val commit = Bundle().apply { putString("entry", args.entry) }
       val committed = providerCall("files_commit", commit) ?: return jsonOf(null)
       when (committed.getString("failure")) {
-        null -> return jsonOf(committed)
+        null -> {
+          val answer = jsonOf(committed)
+          answer.put("part", uri.toString())
+          answer.put("offset", begun.getLongArray("offsets")?.firstOrNull() ?: -1L)
+          if (args.proof) answer.put("proof", proofAfter(args.entry, commit, uri))
+          return answer
+        }
         // The part was not the file: its record and URI stay, once more from 0.
         "CORRUPT" -> if (rewritten) return jsonOf(committed) else rewritten = true
         // The record is gone, as after the game app's update: a new begin.
@@ -290,6 +318,26 @@ class GameAppPlugin(private val activity: Activity) : Plugin(activity) {
         else -> return jsonOf(committed)
       }
     }
+  }
+
+  // After a commit that passed: the commit once more, which finds the entry in
+  // its place; the drop of its part, which has none left; and the part's URI,
+  // whose grant the commit took back.
+  private fun proofAfter(entry: String, commit: Bundle, uri: Uri): JSObject {
+    val proof = JSObject()
+    proof.put("commit_again", jsonOf(providerCall("files_commit", commit)))
+    val drop = Bundle().apply { putStringArray("entries", arrayOf(entry)) }
+    proof.put("drop", jsonOf(providerCall("files_drop", drop)))
+    proof.put(
+      "part_opens",
+      try {
+        activity.contentResolver.openFileDescriptor(uri, "wa")?.close()
+        "yes"
+      } catch (refused: Exception) {
+        "no: ${refused.javaClass.simpleName}"
+      },
+    )
+    return proof
   }
 
   // The file, whole, into the part at `uri` from its start. The stream owns
