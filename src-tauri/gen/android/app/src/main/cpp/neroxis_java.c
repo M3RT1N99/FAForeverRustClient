@@ -9,10 +9,13 @@
 //
 // The caller sets JAVA_HOME to the runtime's folder and LD_LIBRARY_PATH to the
 // runtime's lib/server and lib folders and the app's native library folder, where
-// libc++_shared.so is, which every library of the runtime needs.
+// the build puts libc++_shared.so for a runtime whose libraries need it.
 
+#include <android/api-level.h>
 #include <dlfcn.h>
 #include <jni.h>
+#include <malloc.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -25,7 +28,45 @@ typedef int (*JliLaunch)(int argc, char **argv, int jargc, const char **jargv, i
 // Exit status for a runtime this could not start, apart from the JVM's own.
 enum { NO_RUNTIME = 125 };
 
+// The Android version the runtime is built for (scripts/android-java/build-runtime.sh).
+enum { RUNTIME_API_LEVEL = 28 };
+
+// From Android 11 on, malloc on arm64 puts a tag in the top byte of the pointers it
+// returns, which the JVM does not expect of native memory. Off for this process before
+// the runtime loads, as Termux's Java does: Android 12 and later have a switch for it,
+// Android 11 only libc's own, the one its zygote turns it off with for older apps.
+static void heap_pointer_tagging_off(int api_level) {
+#if defined(__aarch64__)
+  bool off = true;
+  if (api_level >= 31) {
+    off = mallopt(M_BIONIC_SET_HEAP_TAGGING_LEVEL, M_HEAP_TAGGING_LEVEL_NONE) == 1;
+  } else if (api_level == 30) {
+    // bionic's android_mallopt(M_SET_HEAP_TAGGING_LEVEL, &level, sizeof level).
+    typedef bool (*AndroidMallopt)(int opcode, void *arg, size_t size);
+    enum { M_SET_HEAP_TAGGING_LEVEL = 8 };
+    AndroidMallopt android_mallopt = (AndroidMallopt)dlsym(RTLD_DEFAULT, "android_mallopt");
+    int level = M_HEAP_TAGGING_LEVEL_NONE;
+    off = android_mallopt != NULL &&
+          android_mallopt(M_SET_HEAP_TAGGING_LEVEL, &level, sizeof level);
+  }
+  if (!off) {
+    fprintf(stderr, "neroxis_java: could not turn heap pointer tagging off (API %d)\n",
+            api_level);
+  }
+#else
+  (void)api_level;
+#endif
+}
+
 int main(int argc, char **argv) {
+  int api_level = android_get_device_api_level();
+  if (api_level < RUNTIME_API_LEVEL) {
+    fprintf(stderr, "neroxis_java: the Java runtime needs Android 9 (API %d), this is API %d\n",
+            RUNTIME_API_LEVEL, api_level);
+    return NO_RUNTIME;
+  }
+  heap_pointer_tagging_off(api_level);
+
   const char *home = getenv("JAVA_HOME");
   if (home == NULL || home[0] != '/') {
     fprintf(stderr, "neroxis_java: JAVA_HOME names no runtime folder\n");
