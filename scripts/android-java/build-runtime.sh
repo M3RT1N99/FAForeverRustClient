@@ -258,8 +258,14 @@ build_abi() {
   local runtime=$work/runtime/$abi
   rm -rf "$runtime"
   mkdir -p "$work/runtime"
+  # The classes' debug attributes only: the libraries are built without debug symbols, and
+  # --strip-debug would also run the host's objcopy over them, which knows no other ABI.
   "$build/buildjdk/jdk/bin/jlink" --module-path "$build/images/jdk/jmods" --add-modules "$MODULES" \
-    --strip-debug --no-header-files --no-man-pages --output "$runtime"
+    --strip-java-debug-attributes --no-header-files --no-man-pages --output "$runtime"
+  # The debug sections that the assembly and the NDK's own libraries bring along, with the
+  # NDK's strip; the symbol tables stay, for the names in a crash's backtrace.
+  find "$runtime/bin" "$runtime/lib" -type f \( -name '*.so' -o -perm -u+x \) \
+    -exec "$ndk_bin/llvm-strip" --strip-debug {} +
   write_source "$runtime/SOURCE.txt" "$abi" "${args[*]}"
   # jlink links the legal notices that modules share; the copy has the files themselves,
   # which every file system and the APK's assets keep.
@@ -290,7 +296,8 @@ write_source() { # <file> [<abi> <configure arguments>]
     echo "  for Android API $API; the boot JDK $BOOT_JDK_URL (sha256 $BOOT_JDK_SHA256);"
     echo "  the headers of CUPS and fontconfig from Ubuntu 24.04:"
     printf '%s\n' "$HEADER_DEBS" | sed '/^$/d; s/^\([0-9a-f]*\) \(.*\)/  \2 (sha256 \1)/'
-    echo "- jlink: --add-modules $MODULES --strip-debug --no-header-files --no-man-pages"
+    echo "- jlink: --add-modules $MODULES --strip-java-debug-attributes --no-header-files --no-man-pages,"
+    echo "  then llvm-strip --strip-debug on its libraries and programs"
     if [ $# -ge 3 ]; then
       echo
       echo "$2, configured with:"
